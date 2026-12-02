@@ -226,3 +226,21 @@ def test_check_as_dict_is_serialisable():
     import json
     c = validate.check_no_contaminants({"WP_1": {"gene": "ftsz"}})
     json.dumps(c.as_dict())
+
+
+def test_coverage_check_does_not_pass_vacuously():
+    """A check that verified nothing must not report PASS. With no working
+    system in the reference table there is no criterion to meet."""
+    c = validate.check_annotation_coverage([], {"WP_1": {"title": "x"}}, "HK")
+    assert c.status == validate.WARN
+    assert "not checked" in c.message
+
+
+def test_coverage_check_ignores_non_working_systems(tmp_path):
+    f = tmp_path / "ref.tsv"
+    f.write_text("system_name\thk_swiss_prot_keywords\trr_swiss_prot_keywords\t"
+                 "working_in_user_system\nOther\tnarx\tnarl\tno\n")
+    systems = targets.load_reference_systems(f)
+    c = validate.check_annotation_coverage(
+        systems, {"WP_1": {"title": "Nitrate sensor NarX"}}, "HK")
+    assert c.status == validate.WARN

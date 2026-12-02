@@ -132,6 +132,44 @@ tcschimera validate --parts examples/example_parts.csv
 tcschimera design --parts examples/example_parts.csv --config examples/config_demo.yaml --out build/
 ```
 
+## Screening: which pairs are worth building
+
+Designing a chimera is cheap; building one is not. If you have a mined set rather than a decided pairing, there is a screening path in front of the design path:
+
+```bash
+tcschimera junctions  --seqs hk_reps.faa --domtbl hamp.domtbl --out junctions.csv
+tcschimera candidates --seqs hk_reps.faa --domtbl hamp.domtbl --out pairs.csv
+tcschimera screen     --seqs hk_reps.faa --domtbl hamp.domtbl \
+                      --pdb-dir af2/ --uniprot-map ids.tsv --out screened.csv
+tcschimera check      --seqs hk_reps.faa --domtbl hamp.domtbl \
+                      --annotation hk_annotation.tsv --reference-tcs known_tcs.tsv
+```
+
+`check` exits non-zero on a real regression and zero on a warning, so it belongs in CI.
+
+### The ranking is ordered by measured discrimination
+
+Candidates are ranked by `motif_score`, then `seam_fraction`, then `junction_identity` — in that order because that is the order of their measured AUC against published partners, not because it seemed sensible:
+
+| metric | AUC | 95% CI |
+|---|---|---|
+| `motif_score` | 0.668 | [0.630, 0.705] |
+| `seam_fraction` | 0.596 | [0.557, 0.634] |
+| `junction_identity` (window 10) | 0.570 | [0.528, 0.615] |
+| `junction_identity` (window 25) | 0.490 | [0.447, 0.531] |
+
+Measured over 509 mined kinases, labelling cross-gene pairs in `{narX} × {cusS, rssA, vanS}` as compatible after Peruzzi et al.: 136 positive pairs against 2,500 background pairs, 2,000-resample bootstrap. Reproduce it with `scripts/validate_metrics.py`.
+
+**Read that table as weak evidence, not strong.** The best metric here reaches 0.67. The labels are proxies — a *narX homologue* from another organism is not E. coli NarX — and the 136 positives derive from only three published chimeras, so they aren't independent and the interval understates the biological uncertainty. Use the screen to decide what to spend structure prediction on, not to decide that any individual pair will work.
+
+Two things are deliberately absent. A `phase_match` tier computed as `junction_position % 7`: an absolute residue number mod 7 is not a heptad register, and it measured 14.23% against a 14.29% chance expectation while outranking everything mechanistic. And a default window of 25, which puts `junction_identity` at chance; the default is 10.
+
+### Structural confidence excludes the membrane
+
+`screen` reads AlphaFold pLDDT over the junction region and the kinase core only. AlphaFold assigns ~30–50 to membrane-embedded helices as a matter of course, so a global mean ranks transmembrane kinases by how much membrane they contain. The TM mean is reported and never consulted. A missing structure fails rather than passes, and a region whose bounds had to be estimated from the junction is flagged on the row — an estimated window can sit over the wrong residues while its mean still looks confident.
+
+Expect a high flag rate on real data. Over 4,161 mined kinases, 2,871 junctions were callable and 91% of those carried at least one flag. That is the tool being honest about poorly-annotated parents, not a malfunction.
+
 ## Where the junctions come from
 
 Nothing here is a guessed fusion point. Both families are pinned in `src/tcschimera/data/crossover_definitions.json` with their published evidence.
@@ -220,14 +258,19 @@ One row per protein; only `part_id`, `role` and `protein_seq` are required. Colu
 ```
 src/tcschimera/
   crossovers.py   junction transfer — the scientific core
-  hamp.py         HAMP coordinate recovery (domtbl / UniProt / RefSeq)
+  hamp.py         HAMP/DHp/CA coordinate recovery (domtbl / UniProt / RefSeq)
+  candidates.py   sensor-swap candidate pairs, ranked by measured AUC
+  screen.py       AlphaFold structural confidence, membrane excluded
+  targets.py      clustering and annotation; RR DNA-binding families
+  annotate.py     what signal a kinase senses
   pairs.py        explicit-pair design
   chimera.py      chimera construction and library modes
   codon.py        back-translation with site/homopolymer/repeat/GC constraints
   soe.py          primer engine: Tm growth, overlap sizing, hairpin/dimer QC
   assembly.py     templates, PCR/assembly/Echo/assay worklists
-  register.py     HAMP heptad register and seam compatibility
+  register.py     HAMP heptad register and AS-1 seam comparison
   concordance.py  scoring against a project's own convention
+  validate.py     ground-truth checks, PASS/WARN/FAIL, CI-usable
   report.py       CSV / GenBank / FASTA / QC writers
   cli.py          command line
 ```

@@ -99,6 +99,14 @@ def check_annotation_coverage(systems, annotation: dict[str, dict],
                      f"not detected in {role} annotation: {', '.join(missing)}. "
                      "Add the organism to the genome set and re-run.",
                      n_pass=len(found), n_fail=len(missing), detail=missing)
+    if not found:
+        # A check that verified nothing must not report PASS. Reaching here
+        # means no reference system was marked as working, so there was no
+        # criterion to meet — which is a gap in the inputs, not a success.
+        return Check(check_id, WARN,
+                     f"no working {role} systems in the reference table, so "
+                     "coverage was not checked; pass --reference-tcs with "
+                     "working_in_user_system=yes rows")
     return Check(check_id, PASS,
                  f"all {len(found)} working {role} systems detected",
                  n_pass=len(found))
