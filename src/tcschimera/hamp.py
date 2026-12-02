@@ -34,7 +34,7 @@ import json
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Iterable, Literal, NamedTuple
+from typing import Iterable, Iterator, Literal, NamedTuple
 
 UNIPROT_SEARCH = "https://rest.uniprot.org/uniprotkb/search"
 UNIPROT_ENTRY = "https://rest.uniprot.org/uniprotkb"
@@ -46,6 +46,21 @@ HAMP_PROFILES = ("HAMP",)
 HAMP_PROFILES_PERMISSIVE = ("HAMP", "HAMP_2", "CovS-like_HAMP")
 
 Select = Literal["longest", "best_score"]
+
+#: Which coordinate pair to read. ``"ali"`` is the alignment extent, ``"env"``
+#: the envelope, which is systematically wider. They are not interchangeable:
+#: mixing them within one project shifts HAMP starts and therefore junctions,
+#: so the choice is explicit and defaults to ``"ali"`` throughout.
+Coords = Literal["ali", "env"]
+
+#: Pfam accessions for the domains of a sensor histidine kinase, by role.
+#: Used by :func:`domain_bounds`; a profile is matched on either its name or
+#: its accession, because domtbl files in the wild carry one or the other.
+DOMAIN_SETS: dict[str, tuple[str, ...]] = {
+    "hamp": ("HAMP", "PF00672"),
+    "dhp": ("HisKA", "PF00512", "PF07730", "PF08447", "PF13589", "PF13188"),
+    "ca": ("HATPase_c", "PF02518", "PF13581", "PF13426", "PF08448"),
+}
 
 
 class HampHit(NamedTuple):
@@ -94,13 +109,50 @@ def load_fasta(path: str | Path) -> dict[str, str]:
 # --------------------------------------------------------------------- HMMER
 
 #: 0-based indices into an ``hmmsearch --domtblout`` row. The 1-based column
-#: numbers are target 1, query 4, domain score 14, ali-from 18, ali-to 19.
-_COL_TARGET, _COL_QUERY, _COL_SCORE, _COL_ALI_FROM, _COL_ALI_TO = 0, 3, 13, 17, 18
-_MIN_FIELDS = 19
+#: numbers are target 1, query 4, query-accession 5, domain score 14,
+#: ali-from 18, ali-to 19, env-from 20, env-to 21.
+_COL_TARGET, _COL_QUERY, _COL_QACC, _COL_SCORE = 0, 3, 4, 13
+_COL_ALI_FROM, _COL_ALI_TO, _COL_ENV_FROM, _COL_ENV_TO = 17, 18, 19, 20
+_MIN_FIELDS = 21
+
+
+def _iter_domtbl(path: str | Path) -> Iterator[list[str]]:
+    with open(path) as fh:
+        for line in fh:
+            if line.startswith("#") or not line.strip():
+                continue
+            f = line.split()
+            if len(f) >= _MIN_FIELDS:
+                yield f
+
+
+def _pick(rows: Iterable[list[str]], wanted: set[str], select: Select,
+          coords: Coords, provenance: str) -> dict[str, HampHit]:
+    """Select one hit per protein from pre-filtered domtbl rows."""
+    lo_col, hi_col = ((_COL_ALI_FROM, _COL_ALI_TO) if coords == "ali"
+                      else (_COL_ENV_FROM, _COL_ENV_TO))
+    best: dict[str, tuple[float, HampHit]] = {}
+    for f in rows:
+        # match on profile name or accession; accessions carry a .version
+        name, acc = f[_COL_QUERY], f[_COL_QACC].split(".")[0]
+        if name not in wanted and acc not in wanted:
+            continue
+        pid = f[_COL_TARGET]
+        try:
+            score = float(f[_COL_SCORE])
+            lo, hi = int(f[lo_col]), int(f[hi_col])
+        except (ValueError, IndexError):
+            continue
+        hit = HampHit(lo, hi, provenance, accession=pid, profile=name)
+        rank = float(hi - lo) if select == "longest" else score
+        if pid not in best or rank > best[pid][0]:
+            best[pid] = (rank, hit)
+    return {pid: hit for pid, (_rank, hit) in best.items()}
 
 
 def from_domtbl(path: str | Path, profiles: Iterable[str] = HAMP_PROFILES,
-                select: Select = "longest") -> dict[str, HampHit]:
+                select: Select = "longest",
+                coords: Coords = "ali") -> dict[str, HampHit]:
     """Read HAMP coordinates from an ``hmmsearch --domtblout`` table.
 
     Parameters
@@ -108,13 +160,17 @@ def from_domtbl(path: str | Path, profiles: Iterable[str] = HAMP_PROFILES,
     path:
         The ``--domtblout`` file. Comment lines and short rows are skipped.
     profiles:
-        Profile (query) names counted as HAMP. Defaults to ``("HAMP",)``; pass
-        :data:`HAMP_PROFILES_PERMISSIVE` to also accept ``HAMP_2`` and
-        ``CovS-like_HAMP``.
+        Profile names or Pfam accessions counted as HAMP. Defaults to
+        ``("HAMP",)``; pass :data:`HAMP_PROFILES_PERMISSIVE` to also accept
+        ``HAMP_2`` and ``CovS-like_HAMP``.
     select:
         How to choose when a protein has several accepted hits. ``"longest"``
-        (default) takes the widest alignment; ``"best_score"`` takes the highest
-        domain score. See the module docstring for why this is explicit.
+        (default) takes the widest; ``"best_score"`` the highest domain score.
+        See the module docstring for why this is explicit.
+    coords:
+        ``"ali"`` (default) reads the alignment extent, ``"env"`` the envelope.
+        Envelopes are systematically wider, so the two give different HAMP
+        starts and therefore different junctions.
 
     Returns
     -------
@@ -122,26 +178,33 @@ def from_domtbl(path: str | Path, profiles: Iterable[str] = HAMP_PROFILES,
     """
     if select not in ("longest", "best_score"):
         raise ValueError(f"select must be 'longest' or 'best_score', got {select!r}")
-    wanted = set(profiles)
-    best: dict[str, tuple[float, HampHit]] = {}
-    with open(path) as fh:
-        for line in fh:
-            if line.startswith("#") or not line.strip():
-                continue
-            f = line.split()
-            if len(f) < _MIN_FIELDS or f[_COL_QUERY] not in wanted:
-                continue
-            pid = f[_COL_TARGET]
-            try:
-                score = float(f[_COL_SCORE])
-                lo, hi = int(f[_COL_ALI_FROM]), int(f[_COL_ALI_TO])
-            except ValueError:
-                continue
-            hit = HampHit(lo, hi, "pfam_domtbl", accession=pid, profile=f[_COL_QUERY])
-            rank = float(hi - lo) if select == "longest" else score
-            if pid not in best or rank > best[pid][0]:
-                best[pid] = (rank, hit)
-    return {pid: hit for pid, (_rank, hit) in best.items()}
+    if coords not in ("ali", "env"):
+        raise ValueError(f"coords must be 'ali' or 'env', got {coords!r}")
+    return _pick(_iter_domtbl(path), set(profiles), select, coords, "pfam_domtbl")
+
+
+def domain_bounds(path: str | Path, select: Select = "longest",
+                  coords: Coords = "ali",
+                  sets: dict[str, tuple[str, ...]] | None = None,
+                  ) -> dict[str, dict[str, tuple[int, int]]]:
+    """Read HAMP, DHp and CA bounds for every protein in a domtbl table.
+
+    Returns ``{protein_id: {"hamp": (lo, hi), "dhp": ..., "ca": ...}}``, with
+    only the roles that were found present per protein.
+
+    Uses the same ``select`` and ``coords`` rules as :func:`from_domtbl`, which
+    is the point of it existing: an earlier screen read DHp/CA from envelope
+    coordinates and took whichever HAMP hit appeared *first in the file*, while
+    the junction pipeline read alignment coordinates and took the longest. Two
+    rules over one file put the domains and the junction in different frames.
+    """
+    rows = list(_iter_domtbl(path))
+    out: dict[str, dict[str, tuple[int, int]]] = {}
+    for role, profiles in (sets or DOMAIN_SETS).items():
+        for pid, hit in _pick(rows, set(profiles), select, coords,
+                              "pfam_domtbl").items():
+            out.setdefault(pid, {})[role] = hit.coords
+    return out
 
 
 # -------------------------------------------------------------------- UniProt

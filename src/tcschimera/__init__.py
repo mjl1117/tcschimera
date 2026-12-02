@@ -23,6 +23,7 @@ ordering anything.
 __version__ = "0.2.0"
 
 from . import (  # noqa: F401
+    annotate,
     assembly,
     candidates,
     chimera,
@@ -34,10 +35,13 @@ from . import (  # noqa: F401
     parts,
     register,
     report,
+    screen,
     soe,
+    targets,
+    validate,
 )
 
 __all__ = [
-    "assembly", "candidates", "chimera", "codon", "concordance", "crossovers",
-    "hamp", "pairs", "parts", "register", "report", "soe", "__version__",
+    "annotate", "assembly", "candidates", "chimera", "codon", "concordance", "crossovers",
+    "hamp", "pairs", "parts", "register", "report", "screen", "soe", "targets", "validate", "__version__",
 ]
