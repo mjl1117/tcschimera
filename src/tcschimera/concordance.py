@@ -53,8 +53,22 @@ class Inferred:
     kinase: str
     j_sensor: int | None        # sensor contributes 1..j_sensor (inclusive convention)
     j_kinase: int | None        # kinase contributes j_kinase+1..end
-    ambiguity: int = 0          # residues the seam match could slide without mismatching
+    ambiguity: int = 0          # total residues the seam could slide (back + forward)
+    slide_back: int = 0         # residues it could slide EARLIER and still match
+    slide_forward: int = 0      # residues it could slide LATER and still match
     note: str = ""
+
+    @property
+    def slide(self) -> tuple[int, int]:
+        """The slide window as ``(back, forward)``.
+
+        Kept separate from :attr:`ambiguity` because the two directions are not
+        interchangeable: a seam that can slide 3 residues later and none earlier
+        has ``ambiguity == 3``, and treating that as a symmetric +/-3 tolerance
+        would credit a prediction 3 residues *early* that no sequence evidence
+        supports.
+        """
+        return self.slide_back, self.slide_forward
 
     @property
     def resolved(self) -> bool:
@@ -122,9 +136,9 @@ def infer_junction(chimera_id: str, chimera_seq: str, sensor_seq: str,
            and start - 1 - backward >= 0
            and sensor_seq[j_sensor - 1 - backward] == kinase_seq[start - 1 - backward]):
         backward += 1
-    ambiguity = forward + backward
-
-    return Inferred(chimera_id, "", "", j_sensor, start, ambiguity=ambiguity)
+    return Inferred(chimera_id, "", "", j_sensor, start,
+                    ambiguity=forward + backward,
+                    slide_back=backward, slide_forward=forward)
 
 
 def detect_offset(inferred: list[Inferred],
@@ -150,9 +164,60 @@ def detect_offset(inferred: list[Inferred],
 # The policy decision. See the note in the module docs and the README.
 # ---------------------------------------------------------------------------
 
+#: Residues either side of the observed junction that an underdetermined seam
+#: may be credited for. A coiled-coil heptad repeats every 7 residues, so a
+#: placement more than 3 residues away sits at a different heptad position and
+#: packs differently — it is not an interchangeable description of the same
+#: junction even when sequence cannot distinguish the two. This caps the credit
+#: that :attr:`Inferred.slide` can buy; it is not a tolerance in its own right.
+MAX_SLIDE_CREDIT = 3
+
+
 def is_concordant(predicted: int, observed: int, *, offset: int = 0,
-                  ambiguity: int = 0, hamp: tuple[int, int] | None = None) -> bool:
+                  ambiguity: int = 0, slide: tuple[int, int] | None = None,
+                  hamp: tuple[int, int] | None = None,
+                  max_slide: int = MAX_SLIDE_CREDIT) -> bool:
     """Decide whether one predicted junction counts as matching the project's.
+
+    **The policy: exact agreement after offset correction, widened only by the
+    slide a seam measurably permits, and never by a flat tolerance.**
+
+    The three candidate policies and why this one:
+
+    *Exact match only* is the strictest and easiest to defend, but it scores a
+    genuinely underdetermined seam as an error. When two parents agree on the
+    residues either side of a junction, the boundary is not a fact about the
+    construct — several placements describe the same molecule, and calling one
+    of them "wrong" measures the arbitrariness of the manifest, not the mapper.
+
+    *A flat +/-1* is the common choice in the chimera literature and the easiest
+    for a reader to interpret. It is rejected here because this module exists
+    to surface one-residue convention differences (inclusive versus exclusive
+    cutting, motif-position disagreements). A blanket +/-1 would absorb exactly
+    the signal :func:`detect_offset` is built to expose, and a systematic
+    off-by-one would read as 100% concordance.
+
+    *Measured slide*, used here: credit a disagreement only when the built
+    chimera's own sequence cannot distinguish the two placements, and only in
+    the direction it actually permits. That makes the criterion vary per pair,
+    which is the cost; the benefit is that every unit of tolerance is evidence
+    from the construct rather than a constant someone chose.
+
+    Three constraints keep that from becoming a loophole:
+
+    1. **Direction.** ``slide`` is ``(back, forward)`` from
+       :attr:`Inferred.slide`. A seam that can only slide later earns no credit
+       for a prediction that is early. Passing only ``ambiguity`` falls back to
+       a symmetric window, which over-credits; prefer ``slide``.
+    2. **Magnitude.** Credit is capped at ``max_slide``
+       (:data:`MAX_SLIDE_CREDIT`), because beyond that the placements differ in
+       heptad position and are not interchangeable.
+    3. **Plausibility.** With ``hamp`` supplied, a non-exact match is credited
+       only if the corrected prediction lands inside the annotated HAMP domain.
+       A junction outside the domain is not an alternative description of a
+       mid-HAMP crossover, however well the seam happens to slide.
+
+    An exact match is always concordant and is never subject to 2 or 3.
 
     Parameters
     ----------
@@ -162,27 +227,38 @@ def is_concordant(predicted: int, observed: int, *, offset: int = 0,
         Junction residue inferred from the built chimera.
     offset:
         Constant convention offset from :func:`detect_offset`, already known to
-        apply across the whole set. Subtract it from ``predicted`` before
-        comparing.
+        apply across the whole set. Subtracted from ``predicted`` before
+        comparing, so a convention difference is removed deliberately once
+        rather than forgiven per pair.
     ambiguity:
-        Residues the seam could slide without mismatching (:attr:`Inferred.ambiguity`).
-        Where this is non-zero the true boundary is underdetermined by sequence.
+        Total residues the seam could slide. Used only when ``slide`` is absent.
+    slide:
+        ``(back, forward)`` slide window; preferred over ``ambiguity``.
     hamp:
         The parent's annotated HAMP bounds, if known.
-
-    TODO(matthew): implement the tolerance policy. Returning ``True`` only on an
-    exact match after offset correction is the strictest reading and the easiest
-    to defend in writing, but it will score underdetermined seams as errors even
-    where no sequence evidence distinguishes the two placements. Allowing
-    ``abs(delta) <= ambiguity`` credits those, at the cost of a criterion that
-    varies per pair. A flat tolerance of +/-1 is the most common choice in the
-    chimera literature and the easiest for a reader to interpret, but it will
-    mask exactly the one-residue convention bug this module exists to surface.
+    max_slide:
+        Cap on credited slide. Set to 0 for exact-match-only scoring, which is
+        worth reporting alongside the default when the numbers differ.
     """
-    raise NotImplementedError(
-        "concordance tolerance policy not yet chosen — see the TODO in "
-        "is_concordant(). Scoring deliberately refuses to run rather than "
-        "apply a default that would change every number in the report.")
+    corrected = predicted - offset
+    delta = corrected - observed
+    if delta == 0:
+        return True
+
+    back, forward = slide if slide is not None else (ambiguity, ambiguity)
+    back = min(max(back, 0), max_slide)
+    forward = min(max(forward, 0), max_slide)
+
+    # delta < 0 means the prediction is EARLIER than observed, which the seam
+    # permits only to the extent it can slide back.
+    if not (-back <= delta <= forward):
+        return False
+
+    if hamp is not None:
+        lo, hi = hamp
+        if not (lo <= corrected <= hi):
+            return False
+    return True
 
 
 @dataclass
@@ -248,7 +324,8 @@ def score(manifest: list[dict], seqs: dict[str, str],
             continue
         inf = infer_junction(cid, row["chimera_seq"], seqs[s], seqs[k])
         inferred.append(Inferred(cid, s, k, inf.j_sensor, inf.j_kinase,
-                                 inf.ambiguity, inf.note))
+                                 inf.ambiguity, inf.slide_back,
+                                 inf.slide_forward, inf.note))
 
     calls: dict[str, crossovers.Mapped] = {}
     for pid in {p for inf in inferred for p in (inf.sensor, inf.kinase) if p in seqs}:
@@ -280,7 +357,7 @@ def score(manifest: list[dict], seqs: dict[str, str],
                 continue
             rep.placed += 1
             ok = is_concordant(pred, obs, offset=rep.offset,
-                               ambiguity=inf.ambiguity,
+                               slide=inf.slide,
                                hamp=(annot or {}).get(pid))
             if ok:
                 rep.concordant += 1

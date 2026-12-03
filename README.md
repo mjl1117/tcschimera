@@ -217,7 +217,9 @@ bare, annotated = concordance.compare_arms(manifest, seqs, coords)
 print(bare.summary()); print(annotated.summary())
 ```
 
-> **Not finished.** `concordance.is_concordant` raises `NotImplementedError` until a tolerance policy is chosen: exact match after offset correction, or crediting seams that sequence alone cannot resolve, or a flat ±1. Each sets every number in the report, so the module refuses to run rather than apply a default. See the TODO in `src/tcschimera/concordance.py`.
+**What counts as a match.** Exact agreement after offset correction, widened only by the slide a seam measurably permits — never by a flat tolerance. Where two parents agree on the residues either side of a junction, several placements describe the same molecule and the boundary is not a fact about the construct, so a disagreement within that measured window is credited. The window is *directional* (a seam that can only slide later earns nothing for an early prediction), capped at ±3 (beyond that the placements sit at different heptad positions and pack differently), and, where HAMP bounds are known, confined to the annotated domain.
+
+A flat ±1 is the commoner choice in the chimera literature and is deliberately rejected: it would absorb exactly the one-residue convention differences `detect_offset` exists to expose, so a systematic off-by-one would read as 100% concordance. Pass `max_slide=0` for exact-match-only scoring, and report both arms when they disagree.
 
 For response regulators this comparison is usually **not** available: a project that cuts every regulator at one fixed residue per family cannot be scored against a per-protein alignment transfer without an independent structural criterion. Two things are checkable without ground truth — how many candidates fall in the length range a fixed cut presumes (~200–260 aa for a single-domain regulator), and how many are long multi-domain or hybrid proteins where a fixed cut severs a domain.
 

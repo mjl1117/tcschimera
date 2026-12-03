@@ -3,10 +3,11 @@
 Junction inference is tested against synthetic chimeras built to a known
 boundary, so the expected answer is arithmetic rather than a judgement.
 
-Note on the skipped scoring tests: :func:`tcschimera.concordance.is_concordant`
-raises until the tolerance policy is chosen. That is deliberate — a default
-tolerance would silently set every number in the report — so the end-to-end
-scoring tests are marked xfail and become live the moment the policy lands.
+The tolerance policy in :func:`tcschimera.concordance.is_concordant` is now
+chosen: exact agreement after offset correction, widened only by the slide a
+seam measurably permits, capped, directional, and confined to the annotated
+domain. These tests pin each of those four constraints, because each one is
+what stops the policy collapsing into a flat tolerance.
 """
 from __future__ import annotations
 
@@ -153,16 +154,81 @@ def test_silent_error_rate_handles_zero_placed():
     assert concordance.Report(arm="x").silent_error_rate == 0.0
 
 
-# ------------------------------------------------- pending the policy decision
+# ------------------------------------------------------------ the tolerance policy
 
-def test_is_concordant_refuses_until_the_policy_is_chosen():
-    """Documents current state: scoring will not silently pick a tolerance."""
-    with pytest.raises(NotImplementedError, match="tolerance policy"):
-        concordance.is_concordant(218, 218)
+def test_exact_match_is_concordant():
+    assert concordance.is_concordant(218, 218)
 
 
-@pytest.mark.xfail(raises=NotImplementedError, strict=True,
-                   reason="is_concordant tolerance policy not yet chosen")
+def test_offset_is_subtracted_before_comparing():
+    """A whole-set convention difference is removed once, deliberately."""
+    assert concordance.is_concordant(219, 218, offset=1)
+    assert not concordance.is_concordant(219, 218, offset=0)
+
+
+def test_no_flat_tolerance():
+    """The policy's central choice. A one-residue disagreement with no measured
+    slide is an error, because absorbing it would hide exactly the convention
+    bug this module exists to surface."""
+    assert not concordance.is_concordant(219, 218)
+    assert not concordance.is_concordant(217, 218)
+
+
+def test_measured_slide_is_credited():
+    assert concordance.is_concordant(220, 218, slide=(0, 2))
+    assert concordance.is_concordant(216, 218, slide=(2, 0))
+
+
+def test_slide_credit_is_directional():
+    """A seam that can only slide later must not excuse an early prediction.
+    Passing ambiguity alone cannot express this, which is why slide exists."""
+    assert not concordance.is_concordant(216, 218, slide=(0, 2))
+    assert not concordance.is_concordant(220, 218, slide=(2, 0))
+    # the symmetric fallback over-credits, and is documented as doing so
+    assert concordance.is_concordant(216, 218, ambiguity=2)
+
+
+def test_slide_credit_is_capped():
+    """Beyond MAX_SLIDE_CREDIT the placements sit at different heptad
+    positions, so they are not interchangeable even if sequence cannot tell
+    them apart."""
+    cap = concordance.MAX_SLIDE_CREDIT
+    assert concordance.is_concordant(218 + cap, 218, slide=(0, 99))
+    assert not concordance.is_concordant(218 + cap + 1, 218, slide=(0, 99))
+
+
+def test_exact_match_survives_every_constraint():
+    """An exact match is concordant regardless of cap, slide or domain."""
+    assert concordance.is_concordant(500, 500, slide=(0, 0), max_slide=0,
+                                     hamp=(100, 150))
+
+
+def test_slide_credit_requires_a_plausible_placement():
+    """With HAMP bounds known, a non-exact match is credited only inside the
+    annotated domain: a junction outside it is not another description of a
+    mid-HAMP crossover."""
+    assert concordance.is_concordant(219, 218, slide=(0, 2), hamp=(210, 240))
+    assert not concordance.is_concordant(219, 218, slide=(0, 2), hamp=(100, 150))
+
+
+def test_max_slide_zero_gives_exact_match_only():
+    """The stricter arm, worth reporting alongside the default."""
+    assert not concordance.is_concordant(219, 218, slide=(0, 5), max_slide=0)
+    assert concordance.is_concordant(218, 218, slide=(0, 5), max_slide=0)
+
+
+def test_negative_slide_values_cannot_widen_the_window():
+    assert not concordance.is_concordant(219, 218, slide=(-5, -5))
+
+
+def test_inferred_slide_splits_the_two_directions():
+    """The sum alone would be read as a symmetric window."""
+    inf = concordance.Inferred("C", "s", "k", 10, 20, ambiguity=3,
+                               slide_back=1, slide_forward=2)
+    assert inf.slide == (1, 2)
+    assert inf.ambiguity == inf.slide_back + inf.slide_forward
+
+
 def test_score_end_to_end(sk_seqs):
     manifest = [{"chimera_id": "C1", "sensor": "CusS", "kinase": "LiaS",
                  "chimera_seq": sk_seqs["CusS"][:250] + sk_seqs["LiaS"][116:]}]
