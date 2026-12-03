@@ -1,0 +1,19 @@
+# Everything the workflow produces or downloads. All of it regenerates.
+results/
+logs/
+.snakemake/
+motifs/
+nohup.out
+
+# Bulk upstream inputs, fetched per the README
+data/genomes/
+data/pfam/
+data/metadata/
+
+# Local environments
+tcs-env/
+.venv/
+
+# The reference tables and promoter FASTAs ARE source; keep them.
+!data/reference/
+!data/reference/**

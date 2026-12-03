@@ -1,0 +1,36 @@
+threads: 16
+
+# ─── Genome set curation ──────────────────────────────────────────────────────
+# Run scripts/curate_genome_set.py once before the pipeline to produce
+# data/reference/curated_genome_list.txt. The Snakefile reads this at startup
+# and skips the warning about uncapped genera.
+#
+# Recommended reference organisms (scripts/tcs_constants.py) are always kept
+# regardless of this cap.
+#
+# Rationale: 83% of the original 1,475-genome set came from 3 genera,
+# inflating cluster sizes and phase coherence scores (pseudo-replication).
+# A cap of 5 preserves species-level diversity within a genus.
+max_per_genus: 5           # passed to curate_genome_set.py --max_per_genus
+
+# ─── AlphaFold2 download ──────────────────────────────────────────────────────
+alphafold_max_structures: 150      # top chimera candidates to pull AF2 structures for
+alphafold_version: 4               # AF2 model version (EBI)
+
+# ─── HAMP linker window (heptad register analysis) ───────────────────────────
+deepcoil_upstream_residues: 30     # residues before HAMP start to include in linker window
+deepcoil_downstream_residues: 50   # residues into HAMP domain to include
+
+# ─── NCBI Entrez (promoter sequence fetch) ───────────────────────────────────
+ncbi_email: "your@email.here"          # Required by NCBI policy; set before running fetch_promoters
+promoter_upstream_bp: 300              # bp upstream of CDS start to extract for each promoter
+
+# ─── ProstT5 crossover scoring ────────────────────────────────────────────────
+prostt5_device: "auto"                 # auto | mps (Apple Silicon) | cuda | cpu
+                                       # "auto" picks mps, then cuda, then cpu.
+                                       # Do not pin this to "cpu": ProstT5 is a
+                                       # T5-XL and CPU inference is ~20x slower.
+crossover_top_n: 5                     # Top N crossover positions to report per candidate pair
+
+# The AlphaFold3 and RFDiffusion settings that used to live here were removed
+# with their rules — see the note at the bottom of the Snakefile.

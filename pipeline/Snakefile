@@ -1,0 +1,175 @@
+import pandas as pd
+import os
+import sys
+
+configfile: "config/config.yaml"
+
+# No `workdir:` and no shell.prefix on purpose. Snakemake resolves every path in
+# this file against the directory it is invoked from, so run it from this
+# `pipeline/` directory. Put mmseqs, hmmsearch, mafft, iqtree, diamond and
+# fasttree on PATH yourself — activate a venv or `conda activate`, or pass
+# `--use-conda` — rather than having the workflow hardcode one machine's paths.
+
+# 1. Load and Name Columns
+_assembly_summary = "data/metadata/assembly_summary.txt"
+_ASSEMBLY_URL = ("https://ftp.ncbi.nlm.nih.gov/genomes/refseq/bacteria/"
+                 "assembly_summary.txt")
+_ASSEMBLY_MIN_COLUMNS = 20       # the documented RefSeq column count
+
+# A ~235 MB download over a long transfer drops often enough that a *partial*
+# file is the likely failure, not a missing one — and a partial file is worse:
+# pandas parses it happily and FTP_LOOKUP silently loses every genome past the
+# truncation point, which reads like a curation choice rather than a broken
+# download. So check the tail, not just existence.
+def _assembly_summary_problem(path):
+    if not os.path.exists(path):
+        return "not found"
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        if size == 0:
+            return "is empty"
+        fh.seek(max(0, size - 65536))
+        tail = fh.read().decode("utf-8", "replace")
+    if not tail.endswith("\n"):
+        return (f"ends mid-line ({size / 1e6:.0f} MB) — the transfer was cut "
+                "short")
+    rows = [r for r in tail.splitlines() if r.strip()]
+    if not rows:
+        return "has no data rows in its last 64 KB"
+    fields = len(rows[-1].split("\t"))
+    if fields < _ASSEMBLY_MIN_COLUMNS:
+        return (f"has a final row of only {fields} columns, expected at least "
+                f"{_ASSEMBLY_MIN_COLUMNS} — the transfer was cut short")
+    return None
+
+_problem = _assembly_summary_problem(_assembly_summary)
+if _problem:
+    raise WorkflowError(
+        f"{_assembly_summary} {_problem}. No target in this workflow can be "
+        "evaluated without a complete copy of NCBI's RefSeq assembly summary "
+        "(~235 MB, not committed). Fetch or resume it:\n"
+        "  mkdir -p data/metadata && curl -L --retry 5 --retry-delay 3 -C - \\\n"
+        f"    -o {_assembly_summary} {_ASSEMBLY_URL}\n"
+        "'-C -' resumes a partial file rather than restarting it. "
+        "See PIPELINE_DOCS.md for the full input bootstrap."
+    )
+
+GENOME_TABLE = pd.read_csv(
+    _assembly_summary,
+    sep="\t",
+    skiprows=2,
+    header=None
+)
+
+GENOME_TABLE.columns = [
+    "accession", "bioproject", "biosample", "wgs_master", "refseq_category", 
+    "taxid", "species_taxid", "organism_name", "infraspecific_name", 
+    "isolate", "version_status", "assembly_level", "release_type", 
+    "genome_rep", "seq_rel_date", "asm_name", "submitter", 
+    "gbrs_paired_asm", "paired_asm_comp", "ftp_path"
+] + [f"extra_{i}" for i in range(GENOME_TABLE.shape[1] - 20)]
+
+# 2. Build the Universal Lookup Map [cite: 17, 18]
+GENOME_TABLE["full_id"] = GENOME_TABLE["accession"] + "_" + GENOME_TABLE["asm_name"]
+short_to_ftp = GENOME_TABLE.set_index("accession")["ftp_path"].to_dict()
+full_to_ftp = GENOME_TABLE.set_index("full_id")["ftp_path"].to_dict()
+FTP_LOOKUP = {**short_to_ftp, **full_to_ftp}
+
+# 3. Determine genome list
+# If a curated list exists (produced by scripts/curate_genome_set.py), use it.
+# Curated list contains full_ids (e.g. GCF_000005845.2_ASM584v2) that match
+# data/genomes/ folder names — so the filter is a direct O(1) set lookup.
+# Without a curated list the pipeline runs on ALL downloaded genomes with a warning.
+if not os.path.isdir("data/genomes"):
+    sys.stderr.write(
+        "[Snakefile] data/genomes/ does not exist — no genomes have been "
+        "downloaded yet, so every per-genome target will be empty. Run the "
+        "download stage first:\n"
+        "[Snakefile]   snakemake --cores 8 download_all_genomes\n"
+        "[Snakefile] Continuing with an empty genome set.\n"
+    )
+existing_folders = [d for d in os.listdir("data/genomes")
+                    if d.startswith("GCF_")] if os.path.isdir("data/genomes") else []
+_curated_list_path = "data/reference/curated_genome_list.txt"
+if os.path.exists(_curated_list_path):
+    with open(_curated_list_path) as _f:
+        _curated = set(l.strip() for l in _f if l.strip() and not l.startswith("#"))
+    genomes = [g for g in FTP_LOOKUP.keys() if g in set(existing_folders) and g in _curated]
+    sys.stderr.write(f"[Snakefile] Curated genome list loaded: {len(genomes)} genomes\n")
+else:
+    genomes = [g for g in FTP_LOOKUP.keys() if g in existing_folders]
+    sys.stderr.write(
+        f"[Snakefile] WARNING: no curated_genome_list.txt found — "
+        f"running on all {len(genomes)} downloaded genomes.\n"
+        "[Snakefile] Run: python scripts/curate_genome_set.py "
+        "--assembly_summary data/metadata/assembly_summary.txt "
+        "--genome_dir data/genomes "
+        "--output data/reference/curated_genome_list.txt "
+        "--report data/reference/curation_report.txt\n"
+    )
+
+# 4. Standard Includes
+include: "rules/genomes.smk"                # Downloads data
+include: "rules/domains.smk"                # Pfam HMM search
+include: "rules/extract_hk_rr.smk"          # HK/RR extraction + classification CSV
+include: "rules/merge_tcs_sequences.smk"    # Aggregates all sequences
+include: "rules/split_sequences.smk"        # Splits merged FAA into HK / RR
+include: "rules/clustering.smk"             # MMseqs2 clustering (HK and RR separately)
+include: "rules/representatives.smk"        # One seq per cluster for phylogeny + MEME
+include: "rules/operons.smk"                # Operon / gene-pair detection
+include: "rules/promoters.smk"              # Promoter extraction + MEME
+include: "rules/phylogeny.smk"              # MAFFT alignment + IQ-TREE
+include: "rules/homology.smk"               # All-vs-all MMseqs2 homology search
+include: "rules/chimera.smk"                # DIAMOND annotation + chimera target scoring
+include: "rules/audit.smk"                 # Species diversity audit + reference TCS coverage
+include: "rules/alphafold.smk"             # AlphaFold2 structure download (EBI)
+include: "rules/deepcoil.smk"              # HAMP linker extraction + DeepCoil coiled-coil prediction
+include: "rules/validation.smk"           # Ground truth validation against well_characterized_tcs.tsv
+include: "rules/visualize.smk"            # Publication-quality result visualizations
+include: "rules/crossover.smk"            # ProstT5 3Di crossover scoring
+
+# Not published: rules/rfdiffusion.smk (RFDiffusion linker design) and
+# rules/af3_screening.smk (AlphaFold3 DBD-promoter screening). Both were
+# exploratory, both need a local install of a model this repo does not ship,
+# and both read intermediate files that are not committed. See pipeline/README.md.
+
+rule all:
+    input:
+        # 1. Per-genome operon files
+        expand("results/operons/{genome}.tsv", genome=genomes),
+
+        # 2. Type-separated cluster assignments
+        "results/clusters/hk_clusters/clusters.tsv",
+        "results/clusters/rr_clusters/clusters.tsv",
+
+        # 3. Phylogeny
+        "results/phylogeny/tcs_tree.treefile",
+
+        # 4. Promoter motif discovery
+        "results/promoters/meme.html",
+
+        # 5. Sequence homology (all-vs-all within and across types)
+        "results/homology/hk_homology.m8",
+        "results/homology/rr_homology.m8",
+        "results/homology/hk_vs_rr_homology.m8",
+
+        # 6. Chimera engineering candidates (with bioinformatics linker phase scoring)
+        "results/chimera_targets/chimera_candidates.tsv",
+
+        # 6c. HAMP-centric sensor-swap candidates (strict HAMP conservation,
+        #     decoupled from full-protein clustering — engineering selection layer)
+        "results/chimera_targets/hamp_swap_candidates.tsv",
+
+        # 6b. Species diversity + reference TCS coverage audit
+        "results/diversity_audit/diversity_audit_summary.txt",
+
+        # 7. AlphaFold2 structures for top candidates
+        "results/alphafold/af2_manifest.tsv",
+
+        # 8. HAMP heptad register analysis + AF2 structural confidence
+        "results/deepcoil/hamp_register_predictions.tsv",
+        "results/deepcoil/af2_plddt_analysis.tsv",
+
+        # 9. Ground truth validation against well_characterized_tcs.tsv
+        "results/validation/validation_summary.txt"

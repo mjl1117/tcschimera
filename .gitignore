@@ -102,6 +102,18 @@ chassis_private.json
 *.cif
 *.mmcif
 
+# Upstream bulk inputs the pipeline fetches at runtime. These are hundreds of
+# megabytes and regenerate from their source; NCBI's assembly_summary.txt alone
+# is ~235 MB, well over GitHub's 100 MB per-file limit. Covered at any depth
+# because it is easy to fetch one into the repo root by mistake.
+data/metadata/
+data/genomes/
+data/pfam/
+**/data/metadata/
+**/data/genomes/
+**/data/pfam/
+assembly_summary*.txt
+
 # Bulk sequence data. Small, curated FASTA/CSV fixtures under tests/ and
 # examples/ are force-added deliberately (see docs); nothing else.
 *.fa
