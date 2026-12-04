@@ -87,7 +87,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from find_prostt5_crossovers import (load_sequences,  # noqa: E402
-                                     score_crossover_points)
+                                     score_crossover_points, shuffled_baseline)
 
 
 def three_di_for(ids, seqs, cache: Path | None, device: str):
@@ -169,6 +169,9 @@ def main():
     ap.add_argument("--shuffles", type=int, default=20,
                     help="Shuffled replicates per real pair (default 20).")
     ap.add_argument("--bootstrap", type=int, default=2000)
+    ap.add_argument("--baseline_n", type=int, default=30,
+                    help="Partners per acceptor for the per-offset shuffled "
+                         "baseline, matching the scoring stage's default.")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="auto",
                     choices=["auto", "mps", "cuda", "cpu"])
@@ -290,6 +293,67 @@ def main():
         print("            " + frame.corr(method="spearman")["three_di"]
               .drop("three_di").round(3).to_string().replace("\n", "\n            "))
 
+    # ---- does `excess` discriminate better than the raw match? -------
+    # It fixes within-pair ranking; the question here is whether it also helps
+    # between pairs. Measured 2026-12-04: 0.672 [0.589, 0.751] against the
+    # raw match's 0.643 [0.554, 0.726] — overlapping CIs on 50 real pairs,
+    # so no demonstrated improvement.
+    anchor_of = {}
+    for r in pairs.itertuples():
+        anchor_of.setdefault(r.acceptor, int(r.junction_pos_a))
+        anchor_of.setdefault(r.donor, int(r.junction_pos_b))
+    pool = sorted(anchor_of)
+
+    def pair_excess(acceptor, donor):
+        base, _ = shuffled_baseline(
+            acceptor_id=acceptor, acceptor_3di=tdi[acceptor],
+            acceptor_anchor=anchor_of[acceptor], pool=pool, three_di=tdi,
+            anchor_of=anchor_of, exclude=(donor,), n=args.baseline_n,
+            half_window=args.half_window, seed=args.seed)
+        df = score_crossover_points(acceptor, donor, tdi[acceptor], tdi[donor],
+                                    anchor_of[acceptor], anchor_of[donor],
+                                    half_window=args.half_window)
+        if df.empty or not base:
+            return None
+        vals = [m - base[int(o)]
+                for o, m in zip(df.offset_from_junction, df.three_di_match)
+                if int(o) in base]
+        return statistics.mean(vals) if vals else None
+
+    real_ex = [v for a, d, _, _ in real_rows if (v := pair_excess(a, d)) is not None]
+    seen, shuf_ex = set(), []
+    for a, d, _, _ in shuf_rows:
+        if (a, d) in seen or a == d:
+            continue
+        seen.add((a, d))
+        v = pair_excess(a, d)
+        if v is not None:
+            shuf_ex.append(v)
+    if real_ex and shuf_ex:
+        ex_point = auc(real_ex, shuf_ex)
+        ex_boots = []
+        for _ in range(args.bootstrap):
+            pos = [rng.choice(real_ex) for _ in real_ex]
+            neg = [rng.choice(shuf_ex) for _ in range(300)]
+            ex_boots.append(auc(pos, neg))
+        ex_boots.sort()
+        ex_lo = ex_boots[int(0.025 * len(ex_boots))]
+        ex_hi = ex_boots[int(0.975 * len(ex_boots)) - 1]
+        print(f"\nexcess vs raw match, as a PAIR-level score:")
+        print(f"            mean per-pair excess: real {statistics.mean(real_ex):+.4f} "
+              f"(n={len(real_ex)}), shuffled {statistics.mean(shuf_ex):+.4f} "
+              f"(n={len(shuf_ex)})")
+        print(f"            AUC on excess    = {ex_point:.3f} "
+              f"95% CI [{ex_lo:.3f}, {ex_hi:.3f}]")
+        print(f"            AUC on raw match = {point:.3f} "
+              f"95% CI [{lo:.3f}, {hi:.3f}]")
+        if min(ex_hi, hi) >= max(ex_lo, lo):
+            print("            The CIs overlap: `excess` fixes WITHIN-pair "
+                  "ranking, not\n            between-pair discrimination. Do "
+                  "not read it as a pair filter.")
+    else:
+        ex_point = ex_lo = ex_hi = None
+
     print("\nCaveat: the positive class is pairs that passed the screen's "
           "filters, not\nfunctional chimeras. Nothing here measures whether a "
           "chimera works.")
@@ -311,6 +375,8 @@ def main():
             "fraction_of_agreements_that_are_vv":
                 real["vv"] / real["agree"],
             "agreement_excluding_vv": real["agree_no_v"] / real["total_no_v"],
+            "excess_auc": ex_point,
+            "excess_auc_ci95": None if ex_point is None else [ex_lo, ex_hi],
         }, indent=1))
         print(f"\nwrote {args.json_out}")
     return 0

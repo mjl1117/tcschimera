@@ -27,7 +27,8 @@ system).
 | `results/promoters/meme.html` | MEME promoter motif discovery (**DEPRECATED** — see Bug #15) |
 | `data/reference/characterized_promoters.tsv` | Curated TCS output promoters (Stage 20) |
 | `data/reference/promoter_sequences/` | 300 bp upstream FASTA files per promoter (Stage 20) |
-| `results/crossover/prostt5_crossover_scores.tsv` | ProstT5 3Di crossover scoring (Stage 21) |
+| `results/crossover/prostt5_crossover_scores.tsv` | ProstT5 3Di crossover shortlist, ranked on `excess` (Stage 21) |
+| `results/crossover/prostt5_crossover_window.tsv` | the full scored window per pair (Stage 21) |
 | `results/af3_screening/af3_dbd_promoter_scores.tsv` | AF3 DBD-promoter ipTM scores (Stage 22) |
 | `results/af3_screening/inputs/` | AF3 JSON inputs ready for web server or local run |
 | `results/diversity_audit/diversity_audit_summary.txt` | Taxonomic composition + reference TCS coverage |
@@ -599,10 +600,36 @@ Sequences stored in `data/reference/promoter_sequences/`.
 
 ### Stage 21: ProstT5 Crossover Scoring (`workflow/rules/crossover.smk`)
 
-**Purpose:** *Intended* to find optimal crossover positions within the HAMP-DHp junction for HK
-sensor swap chimeras without requiring solved structures. **It does not achieve this, and the
-output must not be used to choose a crossover point.** See "What this stage actually measures"
-below. The stage is retained as a diagnostic and because the translation step is reusable.
+**Purpose:** Shortlist candidate crossover positions within the HAMP-DHp junction for HK sensor
+swap chimeras without requiring solved structures. **The score is `excess`, not
+`three_di_match`** — see "The score" below. It is a shortlist for inspection, not a
+recommendation: it says which position is distinctive for a given pair, and says nothing about
+whether that pair is worth building.
+
+**The score.**
+
+```
+excess = three_di_match - shuffled_baseline
+```
+
+`shuffled_baseline` is how often *any* partner agrees with this acceptor at this offset,
+estimated over `--baseline_n` partners (default 30) each scored at its own anchor.
+`three_di_match` is kept as the raw observation and **must not be ranked on**.
+
+Ranking on the raw binary match was an artefact. It ties heavily at 1.0 across a 41-position
+window, the tiebreak was `|offset|`, and so the top N was "the N matching positions nearest the
+called junction" by construction. The fix is measurable:
+
+| | ranked on `three_di_match` | ranked on `excess` |
+|---|---|---|
+| top-5 rows at offsets −3…+3 | 245 of 250 | **14 of 250** |
+| distinct score values in the top-5 | 1 | **24** |
+| offset range covered | −17…+3 | −20…+20 |
+
+The plateau existed because the junction is placed by snapping to the conserved HAMP
+`N-x-(M/L/I/V)` motif, so near offset 0 both parents are aligned on the same conserved sequence
+and agree whoever the partner is. 14% of window positions have a baseline ≥ 0.98; their mean
+excess is −0.0035, correctly worthless now and top-ranked before.
 
 **Method:** ProstT5 (Rostlab/ProstT5, Heinzinger 2023) encodes each amino acid residue as a
 3Di structural alphabet token (the same 20-token alphabet used by Foldseek). Positions where
@@ -624,30 +651,37 @@ rather than trusting these figures):
 | agreeing positions that are v–v (both helical) | 62.8% |
 | Spearman ρ with `junction_identity` | 0.215 |
 
-Three consequences, in order of importance:
+**What the excess does not fix.** It corrects *within-pair* ranking. It does **not** improve
+*between-pair* discrimination, and the two must not be conflated:
 
-1. **The top-N output is not a ranking.** `three_di_match` is binary, so a 41-position window
-   ties heavily at 1.0, and the sort breaks ties by `|offset|` — deliberately, so a tie prefers
-   the junction already called. The top N is therefore "the N matching positions nearest the
-   called junction" by construction. On the 50-pair screen all 250 reported positions scored
-   1.0 and 245 sat at offsets −3..+3. That is the tiebreak, not structure.
-2. **The apparent peak at the junction is the anchoring, not the pairing.** Agreement is 0.9229
-   within ±3 against 0.6209 beyond ±10, which looks like strong localisation — but shuffled
-   pairs reproduce almost all of it (0.9033 and 0.5518). At 13 of the 41 offsets the real and
-   shuffled means are identical to three decimals. The junction is placed by snapping to the
-   conserved HAMP `N-x-(M/L/I/V)` motif, so both parents are aligned on the same conserved
-   sequence and the local 3Di is shared by *any* pair of these proteins. The pair-specific
-   excess is **larger in the flanks (+0.069) than at the junction (+0.020)** — the opposite of
-   the reading this stage was built on.
-3. **Much of the score is "both are in a helix."** `v` alone is 35.1% of all states and 62.8%
-   of agreements are v–v. Excluding those, real agreement falls to 0.5155 against a shuffled
-   0.4271.
+| scored on | AUC, screen-selected pairs vs shuffled | 95% CI |
+|---|---|---|
+| `three_di_match` window mean | 0.643 | [0.554, 0.726] |
+| `excess` window mean | 0.672 | [0.589, 0.751] |
 
-To become usable for ranking, the stage would have to emit the pair-specific excess over an
-anchor-matched shuffled baseline instead of a top-N of a binary score — and that signal is weak
-and sits away from the junction. The one point in its favour is that it is not redundant with
-the screen's existing criteria (ρ = 0.215 with `junction_identity`, −0.008 with
-`sensor_identity`, −0.124 with `motif_score`), so whatever it carries is at least its own.
+The CIs overlap across most of their range, on 50 real pairs. Read that as *no demonstrated
+improvement* rather than as an improvement — the excess is not a shown-better pair-level filter.
+Nothing in this stage says a pair is worth building.
+
+Two further properties worth knowing:
+
+1. **Much of the raw agreement is "both are in a helix."** `v` alone is 35.1% of all states and
+   62.8% of agreeing positions are v–v. Excluding those, real agreement falls to 0.5155 against
+   a shuffled 0.4271.
+2. **It is not redundant with the screen's existing criteria** (ρ = 0.215 with
+   `junction_identity`, −0.008 with `sensor_identity`, −0.124 with `motif_score`), so whatever
+   it carries is at least its own.
+
+**Read the ranking with this in mind.** The excess is largest in the flanks — mean +0.0520
+within ±3, +0.0567 at 4…9, +0.0909 beyond ±10 — and the top-ranked positions sit 13–18 residues
+from the called junction. That is the score working as defined: those are the positions where
+this pair agrees and the crowd does not. But it points *away* from the one boundary with
+published functional validation, the NarX Asn218│Met219 equivalent that offset 0 represents. A
+high excess means "structurally distinctive for this pair", not "a good place to cut".
+
+Note also that the variance grows with distance (sd 0.177 within ±3 against 0.427 beyond ±10).
+An excess of exactly 1.0 rests on a 0-of-`baseline_n` baseline, which at the default 30 is a
+wide interval. Raise `--baseline_n` to tighten it.
 
 **Caveat on the AUC:** the positive class is pairs that passed the screen's own filters, not
 functional chimeras. There are no functional labels in this project, so nothing here measures
@@ -656,7 +690,12 @@ whether a chimera works.
 **Scoring:**
 - `three_di_match`: 1.0 if the two 3Di states are identical, 0.0 otherwise. Binary on purpose —
   the full Foldseek 3Di substitution matrix (`mat3di.out`) is not vendored here, and a
-  hand-written approximation to it would be a worse input than an honest indicator.
+  hand-written approximation to it would be a worse input than an honest indicator. Being
+  binary is also why it cannot be ranked on; `excess` is the ranked column.
+- `shuffled_baseline`: the fraction of `--baseline_n` other parents that agree with this
+  acceptor at this offset, each scored at its own anchor. Seeded on the acceptor id, so a given
+  acceptor draws the same partners on every run.
+- `excess` = `three_di_match` − `shuffled_baseline`. **This is the score.**
 - Windows are aligned **junction to junction**, not by absolute residue number: offset 0 is each
   parent's own called junction, and the window runs −`half_window`..+`half_window`.
 - There is no phase term. The `phase_penalty` / `combined_score` this section used to describe
@@ -688,7 +727,21 @@ and on the 50-pair screen it held 12 of 56 parents. In the order above the remai
 as 6 more from `tcs_sequences.faa` and 38 from
 `chimera_screen/reference_analogs/chimera_candidates.faa` — 12 + 6 + 38 = 56.
 
-**Output:** `results/crossover/prostt5_crossover_scores.tsv`
+**Outputs:**
+
+| file | contents |
+|---|---|
+| `prostt5_crossover_scores.tsv` | top `--top_n` positions per pair, ranked on `excess` |
+| `prostt5_crossover_window.tsv` | the full ±`half_window` window per pair, always written |
+| `prostt5_crossover_meta.json` | the run's parameters and the excess summary by band |
+| `three_di_cache.json` | the AA→3Di translation, reused when complete and `num_beams` agrees |
+| `prostt5_rejected.txt` | ids whose 3Di length disagreed with their sequence, if any |
+
+The window file exists so a re-analysis never has to re-run the model to see past the top N.
+The cache exists because the translation is the expensive half (~22 min for 27,000 residues on
+an M-series GPU) and is a pure function of sequence and `num_beams` with sampling off — a
+second run over the same parents takes seconds. Pass `--no-cache` to disable both reading and
+writing it.
 
 Two failure modes here are errors rather than empty results, because both previously produced
 a plausible file:
@@ -703,8 +756,8 @@ a plausible file:
 
 **Validation:** `scripts/validate_prostt5_discrimination.py` produces the numbers in the table
 above and writes them to `results/crossover/prostt5_discrimination.json`. It caches the 3Di
-strings to `results/crossover/three_di_cache.json`, which matters: the scoring stage persists
-only the scores, so without the cache every re-analysis pays the ~22 min model cost again.
+strings to `results/crossover/three_di_cache.json`, the same cache the scoring stage reads and
+writes, so neither pays the ~22 min model cost twice.
 
 ```bash
 python scripts/validate_prostt5_discrimination.py \

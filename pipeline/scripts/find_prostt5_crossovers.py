@@ -12,36 +12,60 @@ donor and chassis agree are positions where the fusion changes the local fold
 least. That is a weaker criterion than a contact map, and it is the reason this
 exists: SCHEMA/RASPP needs structures, ProstT5 needs only sequence.
 
-DO NOT USE THE TOP-N OUTPUT TO CHOOSE A CROSSOVER POINT
--------------------------------------------------------
-It is not a ranking, and it looks like one. ``three_di_match`` is binary, so a
-41-position window produces many ties at 1.0, and the sort breaks ties by
-``|offset|`` — deliberately, so a tie prefers the junction already called. The
-top N is therefore "the N matching positions nearest the called junction" by
-construction, whatever the structure says. On the 50-pair HAMP screen every one
-of the 250 reported positions scored 1.0 and 245 of them sat at offsets -3..+3.
+THE SCORE IS ``excess``, NOT ``three_di_match``
+-----------------------------------------------
+``excess = three_di_match - shuffled_baseline``, where the baseline is how
+often *any* partner agrees with this acceptor at this offset, estimated over
+``--baseline_n`` partners each scored at its own anchor. Rank on ``excess``.
+``three_di_match`` is retained as the raw observation and must not be ranked
+on; the stage used to do exactly that, and here is what it cost.
 
-Measured against its own nulls by ``validate_prostt5_discrimination.py``
-(2026-12-04, 50 pairs, 56 parents, 26,766 residues):
+Because ``three_di_match`` is binary, a 41-position window ties heavily at 1.0,
+and the old sort broke ties by ``|offset|`` — so the top N was "the N matching
+positions nearest the called junction" by construction, whatever the structure
+said. On the 50-pair screen all 250 reported positions scored 1.0 and 245 of
+them sat at offsets -3..+3. Ranking on ``excess`` drops that to **14 of 250**,
+and the reported score takes 24 distinct values instead of 1.
 
-  * Window-mean agreement separates screen-selected pairs from arbitrary ones
-    only weakly: AUC 0.643, 95% CI [0.554, 0.726] against shuffled pairs
-    scored at their own anchors.
-  * The sharp peak at the junction (0.9229 within +/-3 against 0.6209 beyond
-    +/-10) is almost entirely reproduced by **shuffled** pairs. The
-    pair-specific excess is +0.020 within +/-3 and +0.069 beyond +/-10 — that
-    is, larger in the flanks than at the junction. At 13 of 41 offsets the real
-    and shuffled means are identical to three decimals. The peak reports the
-    conserved HAMP ``N-x-(M/L/I/V)`` motif that the anchor was snapped to,
-    shared by any pair of these proteins, not the compatibility of the pair.
+The reason the plateau existed: the junction is placed by snapping to the
+conserved HAMP ``N-x-(M/L/I/V)`` motif, so near offset 0 both parents are
+aligned on the same conserved sequence and agree whoever the partner is.
+Measured over the screen, agreement within +/-3 was 0.9229 for real pairs and
+0.9033 for shuffled ones, and at 13 of 41 offsets the two were identical to
+three decimals. 14% of window positions have a baseline >= 0.98, and their mean
+excess is -0.0035 — correctly worthless now, top-ranked before.
+
+WHAT THE EXCESS DOES NOT FIX
+----------------------------
+It fixes *within-pair* ranking — which position to prefer for a given pair. It
+does **not** improve *between-pair* discrimination. Measured by
+``validate_prostt5_discrimination.py`` (2026-12-04, 50 pairs, 56 parents,
+26,766 residues):
+
+  * AUC separating screen-selected pairs from arbitrary ones, scoring on the
+    window mean: raw match 0.643, 95% CI [0.554, 0.726]; excess 0.672, 95% CI
+    [0.589, 0.751]. The CIs overlap across most of their range, on 50 real
+    pairs. Read that as "no demonstrated improvement", not as an improvement:
+    the excess is not a shown-better pair-level filter, and nothing here says
+    a pair is worth building.
   * 62.8% of agreeing positions are v-v, i.e. both residues helical. Much of
-    the score is "both are in a helix".
+    the raw agreement is "both are in a helix".
+  * Not redundant with the screen's own criteria (Spearman rho 0.215 with
+    ``junction_identity``), so what little it carries is its own.
 
-So treat this stage as diagnostic. To be usable for ranking it would have to
-emit the pair-specific excess over an anchor-matched shuffled baseline rather
-than a top-N of a binary score, and that signal is weak and sits away from the
-junction. The one point in its favour: it is not redundant with the screen's
-own criteria (Spearman rho 0.215 with ``junction_identity``).
+READ THE RANKING WITH THIS IN MIND
+----------------------------------
+The excess is largest in the flanks: mean +0.0520 within +/-3, +0.0567 at
+4..9, +0.0909 beyond +/-10, and the top-ranked positions sit 13-18 residues
+from the called junction. That is the score working as defined — those are the
+positions where this pair agrees and the crowd does not — but it points away
+from the one boundary that has published functional validation (the NarX
+Asn218|Met219 equivalent that the screen called as offset 0). A high excess
+means "structurally distinctive for this pair", not "a good place to cut".
+Treat it as a shortlist for inspection, not as a recommendation, and note that
+the variance grows with |offset| (sd 0.177 within +/-3 against 0.427 beyond
++/-10): an excess of exactly 1.0 rests on a 0-of-``baseline_n`` baseline, which
+with the default 30 is a wide interval. Raise ``--baseline_n`` to tighten it.
 
 Five corrections against the earlier version of this script, stated here rather
 than made quietly, because all five changed the output:
@@ -121,6 +145,8 @@ junction columns are missing.
 """
 import argparse
 import collections
+import json
+import random
 import re
 import sys
 from pathlib import Path
@@ -298,6 +324,56 @@ def run_prostt5(sequences: dict, device: str = "auto",
     return out, rejected
 
 
+def shuffled_baseline(acceptor_id: str, acceptor_3di: str, acceptor_anchor: int,
+                      pool, three_di: dict, anchor_of: dict,
+                      exclude=(), n: int = 30, half_window: int = 20,
+                      seed: int = 0) -> tuple[dict, list[str]]:
+    """How often does *any* partner agree with this acceptor at each offset?
+
+    Returns ``({offset: fraction in [0, 1]}, [partner ids used])``.
+
+    This is the quantity the raw ``three_di_match`` column was missing, and
+    without it the score is not interpretable. The junction is placed by
+    snapping to the conserved HAMP ``N-x-(M/L/I/V)`` motif, so near offset 0
+    both parents are aligned on the same conserved sequence and their 3Di
+    states agree whoever the partner is. Measured over the 50-pair screen,
+    agreement within +/-3 of the junction was 0.9229 for the real pairs and
+    0.9033 for shuffled ones — a pair-specific excess of 0.020, against 0.069
+    beyond +/-10. At 13 of 41 offsets the real and shuffled means were
+    identical to three decimals. An unadjusted match at such a position
+    carries no information about *this* pair.
+
+    Each partner is scored at its own anchor, which is what holds the
+    anchoring fixed and varies only the pairing. Sampling is seeded on the
+    acceptor id so a given acceptor draws the same partners on every run.
+    """
+    candidates = [p for p in pool
+                  if p != acceptor_id and p not in exclude and p in three_di
+                  and p in anchor_of]
+    if not candidates:
+        return {}, []
+    rng = random.Random(f"{seed}:{acceptor_id}")
+    if len(candidates) > n:
+        partners = rng.sample(candidates, n)
+    else:
+        partners = sorted(candidates)
+    hits: dict[int, int] = {}
+    used: dict[int, int] = {}
+    for partner in partners:
+        df = score_crossover_points(acceptor_id, partner, acceptor_3di,
+                                    three_di[partner], acceptor_anchor,
+                                    anchor_of[partner],
+                                    half_window=half_window)
+        if df.empty:
+            continue
+        for offset, match in zip(df["offset_from_junction"],
+                                 df["three_di_match"]):
+            offset = int(offset)
+            used[offset] = used.get(offset, 0) + 1
+            hits[offset] = hits.get(offset, 0) + (1 if match == 1.0 else 0)
+    return ({o: hits[o] / used[o] for o in used if used[o]}, partners)
+
+
 def score_crossover_points(acceptor_id: str, donor_id: str,
                             acceptor_3di: str, donor_3di: str,
                             acceptor_anchor: int, donor_anchor: int,
@@ -383,16 +459,35 @@ def main():
     parser.add_argument("--num_beams", type=int, default=3,
                         help="Beam width for the AA->3Di translation. Sampling "
                              "is off so the ranking is reproducible.")
+    parser.add_argument("--baseline_n", type=int, default=30,
+                        help="Shuffled partners per acceptor used to estimate "
+                             "how easily ANY partner agrees at each offset "
+                             "(default 30). `excess` is the real partner's "
+                             "agreement minus that baseline, and it is the "
+                             "column to rank on. 0 disables the baseline, "
+                             "which leaves only the uninterpretable raw match.")
+    parser.add_argument("--cache", type=Path, default=None,
+                        help="JSON cache of the AA->3Di translation. Defaults "
+                             "to <outdir>/three_di_cache.json. Reused only if "
+                             "it covers every parent, the 3Di lengths match "
+                             "their sequences, and num_beams agrees.")
+    parser.add_argument("--no-cache", action="store_true", dest="no_cache",
+                        help="Neither read nor write the 3Di cache.")
+    parser.add_argument("--baseline_seed", type=int, default=0,
+                        help="Seed for the shuffled-partner draw. Combined "
+                             "with the acceptor id, so a given acceptor draws "
+                             "the same partners on every run.")
     args = parser.parse_args()
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     out_tsv = outdir / "prostt5_crossover_scores.tsv"
+    out_window = outdir / "prostt5_crossover_window.tsv"
 
     empty_cols = [
         "acceptor_protein", "donor_protein", "acceptor_residue", "donor_residue",
         "acceptor_3di_state", "donor_3di_state", "three_di_match",
-        "offset_from_junction",
+        "offset_from_junction", "shuffled_baseline", "excess", "baseline_n",
     ]
 
     pairs = pd.read_csv(args.pairs, sep="\t")
@@ -449,16 +544,76 @@ def main():
     for path, n in by_file.most_common():
         print(f"    {n:4d} parent sequence(s) from {path}")
 
-    print(f"Running ProstT5 on {len(seqs_to_embed)} sequences ...")
-    three_di, rejected = run_prostt5(seqs_to_embed, device=args.device,
-                                     num_beams=args.num_beams)
+    # The translation is the expensive half — ~22 min for 27,000 residues on an
+    # M-series GPU — and it is a pure function of (sequence, num_beams) with
+    # sampling off, so caching it is free correctness-wise and turns a
+    # re-analysis from 22 minutes into seconds. The cache is keyed by id and
+    # checked for completeness before it is trusted; it also records num_beams,
+    # because a different beam width is a different translation.
+    cache_path = args.cache if args.cache else outdir / "three_di_cache.json"
+    three_di, rejected = None, []
+    if not args.no_cache and cache_path.exists():
+        try:
+            blob = json.loads(cache_path.read_text())
+        except (json.JSONDecodeError, OSError) as exc:
+            print(f"  cache {cache_path} unreadable ({exc}); regenerating")
+            blob = None
+        if blob is not None:
+            cached_beams = blob.get("num_beams") if "sequences" in blob else None
+            entries = blob.get("sequences", blob)
+            have = [p for p in seqs_to_embed if p in entries]
+            lengths_ok = all(len(entries[p]) == len(seqs_to_embed[p])
+                             for p in have)
+            if len(have) < len(seqs_to_embed):
+                print(f"  cache covers {len(have)}/{len(seqs_to_embed)} "
+                      "parents — regenerating")
+            elif not lengths_ok:
+                print("  cache has a 3Di length that disagrees with its "
+                      "sequence — regenerating")
+            elif cached_beams is not None and cached_beams != args.num_beams:
+                print(f"  cache was built with num_beams={cached_beams}, this "
+                      f"run asks for {args.num_beams} — regenerating")
+            else:
+                three_di = {p: entries[p] for p in seqs_to_embed}
+                print(f"  using cached 3Di for {len(three_di)} parents "
+                      f"({cache_path})")
+    if three_di is None:
+        print(f"Running ProstT5 on {len(seqs_to_embed)} sequences ...")
+        three_di, rejected = run_prostt5(seqs_to_embed, device=args.device,
+                                         num_beams=args.num_beams)
+        if three_di and not args.no_cache:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(
+                {"num_beams": args.num_beams, "sequences": three_di}, indent=0))
+            print(f"  cached 3Di -> {cache_path}")
     if rejected:
         (outdir / "prostt5_rejected.txt").write_text("\n".join(rejected) + "\n")
         print(f"  {len(rejected)} sequence(s) rejected on 3Di length; "
               f"ids in {outdir / 'prostt5_rejected.txt'}")
 
-    all_rows = []
-    skipped = {"no_3di": 0, "no_anchor": 0, "window_off_end": 0}
+    # One anchor per protein, for the shuffled-baseline partners. A protein can
+    # appear as acceptor in one row and donor in another; the called junction is
+    # a property of the protein, not of the pairing, so first non-null wins and
+    # a disagreement is reported rather than averaged away.
+    pair_anchor: dict[str, int] = {}
+    anchor_conflicts: dict[str, set] = collections.defaultdict(set)
+    for _, row in pairs.iterrows():
+        for pid, column in ((row["acceptor"], "junction_pos_a"),
+                            (row["donor"], "junction_pos_b")):
+            value = anchor_of(pid, row, column)
+            if value is None:
+                continue
+            anchor_conflicts[pid].add(value)
+            pair_anchor.setdefault(pid, value)
+    conflicting = {p: sorted(v) for p, v in anchor_conflicts.items() if len(v) > 1}
+    if conflicting:
+        print(f"  note: {len(conflicting)} parent(s) carry more than one called "
+              "junction across rows; using the first and listing the rest: "
+              + ", ".join(f"{p}={v}" for p, v in list(conflicting.items())[:4]))
+
+    all_rows, window_rows = [], []
+    skipped = {"no_3di": 0, "no_anchor": 0, "window_off_end": 0,
+               "no_baseline": 0}
     for _, row in pairs.iterrows():
         acceptor, donor = row["acceptor"], row["donor"]
         if acceptor not in three_di or donor not in three_di:
@@ -482,12 +637,47 @@ def main():
         if pair_df.empty:
             skipped["window_off_end"] += 1
             continue
-        # Ties broken by distance from the called junction, then by residue,
-        # so repeated runs agree and a tie prefers the junction already called.
-        pair_df["abs_offset"] = pair_df["offset_from_junction"].abs()
+
+        # ---- the score: agreement minus how easily anyone would agree ----
+        baseline, partners = shuffled_baseline(
+            acceptor_id=acceptor,
+            acceptor_3di=three_di[acceptor],
+            acceptor_anchor=a_anchor,
+            pool=protein_ids,
+            three_di=three_di,
+            anchor_of=pair_anchor,
+            exclude=(donor,),
+            n=args.baseline_n,
+            half_window=args.half_window,
+            seed=args.baseline_seed,
+        )
+        if not baseline:
+            skipped["no_baseline"] += 1
+            continue
+        offsets = pair_df["offset_from_junction"].astype(int)
+        pair_df["shuffled_baseline"] = [baseline.get(o, float("nan"))
+                                        for o in offsets]
+        pair_df["excess"] = (pair_df["three_di_match"]
+                             - pair_df["shuffled_baseline"])
+        pair_df["baseline_n"] = len(partners)
+        pair_df = pair_df.dropna(subset=["excess"])
+        if pair_df.empty:
+            skipped["no_baseline"] += 1
+            continue
+        window_rows.append(pair_df.copy())
+
+        # Rank on `excess`, not on `three_di_match`. The old sort was
+        # three_di_match then |offset|, and because three_di_match is binary
+        # the window tied heavily at 1.0 and |offset| decided everything — so
+        # the top N was "the N matching positions nearest the called junction"
+        # by construction, whatever the structure said. `excess` is
+        # continuous, so ties are rare; |offset| remains only as a last
+        # deterministic resort.
+        pair_df["abs_offset"] = offsets.abs()
         all_rows.append(
-            pair_df.sort_values(["three_di_match", "abs_offset", "acceptor_residue"],
-                                ascending=[False, True, True])
+            pair_df.sort_values(["excess", "shuffled_baseline", "abs_offset",
+                                 "acceptor_residue"],
+                                ascending=[False, True, True, True])
                    .drop(columns="abs_offset")
                    .head(args.top_n))
 
@@ -502,7 +692,40 @@ def main():
     result = pd.concat(all_rows, ignore_index=True)
     result.to_csv(out_tsv, sep="\t", index=False)
     print(f"Saved: {out_tsv} ({len(result)} rows from "
-          f"{len(all_rows)} pair(s), top {args.top_n} each)")
+          f"{len(all_rows)} pair(s), top {args.top_n} each, ranked on `excess`)")
+
+    # The full window, always, so a re-analysis never has to re-run the model
+    # to see more than the top N.
+    window = pd.concat(window_rows, ignore_index=True)
+    window.to_csv(out_window, sep="\t", index=False)
+    print(f"Saved: {out_window} ({len(window)} rows, the full "
+          f"{2 * args.half_window + 1}-position window per pair)")
+
+    meta = {
+        "n_pairs": int(len(all_rows)),
+        "half_window": args.half_window,
+        "baseline_n_requested": args.baseline_n,
+        "baseline_seed": args.baseline_seed,
+        "num_beams": args.num_beams,
+        "score": "excess = three_di_match - shuffled_baseline",
+        "excess_mean": float(window["excess"].mean()),
+        "excess_median": float(window["excess"].median()),
+        "excess_at_offset_0_mean": float(
+            window.loc[window.offset_from_junction == 0, "excess"].mean()),
+        "excess_within_3_mean": float(
+            window.loc[window.offset_from_junction.abs() <= 3, "excess"].mean()),
+        "excess_beyond_10_mean": float(
+            window.loc[window.offset_from_junction.abs() >= 10, "excess"].mean()),
+        "baseline_mean": float(window["shuffled_baseline"].mean()),
+        "raw_match_mean": float(window["three_di_match"].mean()),
+    }
+    (outdir / "prostt5_crossover_meta.json").write_text(json.dumps(meta, indent=1))
+    print(f"  excess: mean {meta['excess_mean']:+.4f}, "
+          f"at offset 0 {meta['excess_at_offset_0_mean']:+.4f}, "
+          f"within +/-3 {meta['excess_within_3_mean']:+.4f}, "
+          f"beyond +/-10 {meta['excess_beyond_10_mean']:+.4f}")
+    print(f"  (raw three_di_match mean {meta['raw_match_mean']:.4f}, "
+          f"shuffled baseline mean {meta['baseline_mean']:.4f})")
 
 
 if __name__ == "__main__":

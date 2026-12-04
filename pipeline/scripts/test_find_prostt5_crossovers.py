@@ -14,7 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from find_prostt5_crossovers import (load_sequences,  # noqa: E402
-                                     score_crossover_points, three_di_match)
+                                     score_crossover_points, shuffled_baseline,
+                                     three_di_match)
 
 SCRIPT = Path(__file__).resolve().parent / "find_prostt5_crossovers.py"
 
@@ -173,6 +174,91 @@ def test_parents_missing_from_the_fasta_are_refused_not_quietly_dropped():
         assert "1 of 3 pairs" in p.stdout + p.stderr or "costs 1 of 2" in p.stdout + p.stderr
         # and no output file was written under the name a full run would use
         assert not (tmp / "out" / "prostt5_crossover_scores.tsv").exists()
+
+
+def test_a_position_everyone_agrees_on_scores_zero_excess():
+    """The defect the excess score exists to fix.
+
+    Build a pool where every protein carries the same conserved block around
+    its own anchor and differs elsewhere. At the anchor the real partner
+    matches — but so does everyone, so the baseline is 1.0 and the excess must
+    be 0. Away from the anchor only the real partner matches, the baseline is
+    0, and the excess must be 1. The raw three_di_match cannot tell those two
+    situations apart; that is why it ranked the conserved motif top.
+    """
+    motif = "nvvvvvv"                      # the shared, conserved block
+    pool_ids = [f"P{i}" for i in range(6)]
+    three_di = {}
+    for i, pid in enumerate(pool_ids):
+        # distinct filler per protein, identical motif at residues 51..57
+        three_di[pid] = (chr(ord("a") + i) * 50) + motif + (chr(ord("a") + i) * 50)
+    anchor_of = {pid: 51 for pid in pool_ids}
+
+    acceptor, donor = pool_ids[0], pool_ids[1]
+    base, partners = shuffled_baseline(
+        acceptor_id=acceptor, acceptor_3di=three_di[acceptor],
+        acceptor_anchor=51, pool=pool_ids, three_di=three_di,
+        anchor_of=anchor_of, exclude=(donor,), n=30, half_window=10, seed=0)
+    assert donor not in partners, "the real partner must be excluded"
+    assert len(partners) == 4, partners
+
+    # inside the shared motif: everyone agrees, so the baseline saturates
+    for offset in range(0, 7):
+        assert base[offset] == 1.0, (offset, base[offset])
+    # outside it: nobody agrees, because every filler differs
+    for offset in (-10, -5, -1, 8, 10):
+        assert base[offset] == 0.0, (offset, base[offset])
+
+    df = score_crossover_points(acceptor, donor, three_di[acceptor],
+                                three_di[donor], 51, 51, half_window=10)
+    by_offset = dict(zip(df.offset_from_junction, df.three_di_match))
+    # the raw score cannot separate these two positions ...
+    assert by_offset[0] == 1.0
+    assert by_offset[3] == 1.0
+    # ... but the excess does: both are inside the motif, so both are worthless
+    assert by_offset[0] - base[0] == 0.0
+    assert by_offset[3] - base[3] == 0.0
+    # and a position only this pair shares would score a full +1
+    assert 1.0 - base[-5] == 1.0
+
+
+def test_the_baseline_draw_is_reproducible_and_excludes_the_acceptor():
+    pool_ids = [f"P{i}" for i in range(40)]
+    three_di = {p: "dvqpkl" * 30 for p in pool_ids}
+    anchor_of = {p: 60 for p in pool_ids}
+    kw = dict(acceptor_id="P0", acceptor_3di=three_di["P0"], acceptor_anchor=60,
+              pool=pool_ids, three_di=three_di, anchor_of=anchor_of,
+              exclude=("P1",), n=10, half_window=5, seed=0)
+    first = shuffled_baseline(**kw)[1]
+    assert shuffled_baseline(**kw)[1] == first, "the draw must be reproducible"
+    assert "P0" not in first and "P1" not in first
+    assert len(first) == 10
+    assert shuffled_baseline(**{**kw, "seed": 1})[1] != first, \
+        "a different seed must give a different draw"
+
+
+def test_ranking_is_on_excess_not_on_the_raw_binary_match():
+    """Guard against the sort regressing to three_di_match + |offset|."""
+    import ast
+    tree = ast.parse(SCRIPT.read_text())
+    sorts = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "sort_values"]
+    assert sorts, "no sort_values call found"
+    for call in sorts:
+        keys = call.args[0] if call.args else None
+        if keys is None:
+            for kw in call.keywords:
+                if kw.arg == "by":
+                    keys = kw.value
+        assert isinstance(keys, ast.List), "sort keys must be a literal list"
+        names = [e.value for e in keys.elts if isinstance(e, ast.Constant)]
+        assert names[0] == "excess", \
+            f"the primary sort key must be `excess`, got {names}"
+        assert "three_di_match" not in names, \
+            ("ranking on the binary match is the defect: the window ties at "
+             "1.0 and |offset| then decides everything")
 
 
 def test_generation_budget_counts_generated_tokens_only():

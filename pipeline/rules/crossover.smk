@@ -5,15 +5,29 @@ rule prostt5_crossover_scoring:
     sequence into Foldseek 3Di states and scores a window around each parent's
     called junction by whether the two states agree.
 
-    DIAGNOSTIC ONLY — the top-N output is not a ranking. three_di_match is
-    binary, so the window ties heavily at 1.0 and the sort breaks ties by
-    |offset|, which means the top N is "the N matching positions nearest the
-    called junction" by construction. Measured against shuffled pairs by
-    scripts/validate_prostt5_discrimination.py: AUC 0.643 [0.554, 0.726], and
-    the apparent peak at the junction is almost entirely reproduced by
-    shuffled pairs because both parents were snapped to the same conserved
-    HAMP motif. Do not pick a crossover point from this file. The full
-    reasoning and the measured nulls are in that script's docstring.
+    The score is `excess`, not `three_di_match`:
+
+        excess = three_di_match - shuffled_baseline
+
+    where the baseline is how often ANY partner agrees with this acceptor at
+    this offset, over --baseline_n partners each at its own anchor. Ranking on
+    the raw binary match was an artefact: it ties heavily at 1.0, the tiebreak
+    was |offset|, and the top N was "the N matching positions nearest the
+    called junction" by construction — 245 of 250 rows sat at offsets -3..+3.
+    On `excess` that falls to 14 of 250, because the conserved HAMP motif the
+    anchor was snapped to now scores ~0 (14% of positions have a baseline
+    >= 0.98 and a mean excess of -0.0035).
+
+    STILL NOT A RECOMMENDATION. The excess fixes which position to prefer
+    within a pair; it does not say a pair is worth building. Pair-level AUC
+    against shuffled pairs is 0.672 [0.589, 0.751] against the raw match's
+    0.643 [0.554, 0.726] — overlapping CIs on 50 pairs, so no demonstrated
+    improvement. And the excess is largest in the flanks
+    (+0.091 beyond +/-10 against +0.052 within +/-3), so it points away from
+    the published NarX Asn218|Met219-equivalent boundary that offset 0
+    represents. Use it as a shortlist for inspection. Full reasoning and the
+    measured nulls: scripts/find_prostt5_crossovers.py and
+    scripts/validate_prostt5_discrimination.py.
 
     The heptad phase term this rule used to describe has been removed: it could
     never fire, and the criterion itself measures at chance. See the module
@@ -52,7 +66,11 @@ rule prostt5_crossover_scoring:
                   "results/chimera_screen/reference_analogs/chimera_candidates.faa"],
         domtbl="results/domains/hk_reps_domtbl.txt"
     output:
-        "results/crossover/prostt5_crossover_scores.tsv"
+        scores="results/crossover/prostt5_crossover_scores.tsv",
+        # The full window, always, so a re-analysis never has to re-run the
+        # model to see more than the top N.
+        window="results/crossover/prostt5_crossover_window.tsv",
+        meta="results/crossover/prostt5_crossover_meta.json"
     params:
         device=config.get("prostt5_device", "auto"),
         top_n=config.get("crossover_top_n", 5),
