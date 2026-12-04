@@ -175,6 +175,39 @@ def test_parents_missing_from_the_fasta_are_refused_not_quietly_dropped():
         assert not (tmp / "out" / "prostt5_crossover_scores.tsv").exists()
 
 
+def test_generation_budget_counts_generated_tokens_only():
+    """The length budget must not be expressed with max_length/min_length.
+
+    For an encoder-decoder model those count the whole decoder sequence
+    including the <pad> decoder-start token, so ``max_length=len(aa)+2``
+    budgeted one start plus len(aa)+1 states. ProstT5 generally emits no EOS,
+    so generation filled the budget and every string came out one state too
+    long — 5 of 56 parents rejected on the first real run.
+
+    This is an AST walk rather than a grep so that a commented-out or
+    re-formatted ``max_length=`` cannot satisfy it, and so that it fails if
+    the keywords come back under any spelling.
+    """
+    import ast
+    tree = ast.parse(SCRIPT.read_text())
+    calls = [n for n in ast.walk(tree)
+             if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "generate"]
+    assert calls, "no model.generate(...) call found — has the call been renamed?"
+    for call in calls:
+        kw = {k.arg for k in call.keywords}
+        assert "max_new_tokens" in kw and "min_new_tokens" in kw, \
+            f"generate() must budget with *_new_tokens; got {sorted(kw)}"
+        assert not {"max_length", "min_length"} & kw, \
+            ("max_length/min_length count the decoder-start token and "
+             "over-generate by one state; use *_new_tokens")
+        assert "repetition_penalty" not in kw, \
+            ("repetition_penalty biases against the long uniform runs that "
+             "helices and coils produce; see module docstring defect 4")
+        assert "do_sample" in kw, "sampling must be set explicitly, and off"
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

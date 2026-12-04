@@ -638,8 +638,9 @@ rather than padded or truncated into alignment.
 **Inputs:** the pairs table is `results/chimera_screen/hamp_chimera_screen.tsv` — the
 HAMP-centric sensor-swap screen. `hk_fasta` takes **several** FASTAs, because the screen's
 parents are not all in one: `hk_reps.faa` is re-curated by genus as the mining stages re-run,
-and on the 50-pair screen it held 12 of 56 parents, with 18 in `tcs_sequences.faa` and 38 in
-`chimera_screen/reference_analogs/chimera_candidates.faa`.
+and on the 50-pair screen it held 12 of 56 parents. In the order above the remainder resolve
+as 6 more from `tcs_sequences.faa` and 38 from
+`chimera_screen/reference_analogs/chimera_candidates.faa` — 12 + 6 + 38 = 56.
 
 **Output:** `results/crossover/prostt5_crossover_scores.tsv`
 

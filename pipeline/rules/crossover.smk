@@ -35,9 +35,9 @@ rule prostt5_crossover_scoring:
         # first. One file is not enough: hk_reps.faa is re-curated by genus as
         # the mining stages are re-run, so a screen written before a
         # re-curation names parents it no longer holds — on the 50-pair screen
-        # it held 12 of 56. The rest are in tcs_sequences.faa (18) and the
-        # screen's own reference_analogs FASTA (38). The script refuses rather
-        # than scoring the subset it can.
+        # it held 12 of 56. In this order the rest resolve as 6 more from
+        # tcs_sequences.faa and 38 from the screen's own reference_analogs
+        # FASTA. The script refuses rather than scoring the subset it can.
         hk_fasta=["results/representatives/hk_reps.faa",
                   "results/tcs_sequences.faa",
                   "results/chimera_screen/reference_analogs/chimera_candidates.faa"],

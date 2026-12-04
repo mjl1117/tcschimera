@@ -54,6 +54,27 @@ than made quietly, because all four changed the output:
    this uses beam search with sampling off and records the setting in the
    output header.
 
+4. **Every 3Di string was one state too long.** My own bug, found on the first
+   real run and not by the unit checks, which never load the model. The length
+   budget was given as ``max_length=len(aa)+2, min_length=len(aa)+1``, but for
+   an encoder-decoder model those count the whole decoder sequence *including*
+   the ``<pad>`` decoder-start token — so the budget was one start plus
+   ``len(aa)+1`` states. ProstT5 generally emits no EOS, so nothing stopped
+   generation at ``len(aa)`` and it filled the budget. The length guard below
+   then rejected those proteins, which is why the first run over the 50-pair
+   screen rejected 5 of 56 parents at exactly +1 each: 523->524, 574->575,
+   515->516, 1239->1240, 569->570. The one protein that matched had emitted
+   an EOS by chance. The first ``len(aa)`` states were correct in every case —
+   the correct output is a strict prefix of the over-long one — so this cost
+   coverage rather than correctness. Fixed with ``max_new_tokens`` /
+   ``min_new_tokens``, which count generated tokens only.
+
+   ``repetition_penalty=1.2`` was dropped at the same time, as a separate
+   judgement rather than a bug fix: it is the model card's sampling setting,
+   and penalising repeats in a structural alphabet biases against the long
+   uniform runs that helices and coils genuinely produce. It moved 6 of 523
+   states on ``WP_011720429.1``.
+
 Output: results/crossover/prostt5_crossover_scores.tsv
 Columns: acceptor_protein, donor_protein, acceptor_residue, donor_residue,
          acceptor_3di_state, donor_3di_state, three_di_match, offset_from_junction
@@ -132,9 +153,10 @@ def load_sequences(fasta_paths) -> tuple[dict, dict]:
     in a single FASTA: ``hk_reps.faa`` is re-curated by genus as the mining
     stages are re-run, so a screen table written before a re-curation names
     parents that file no longer holds. On the 50-pair HAMP screen only 12 of
-    56 parents were in ``hk_reps.faa``; the rest were split between
-    ``tcs_sequences.faa`` (18) and the screen's own
-    ``reference_analogs/chimera_candidates.faa`` (38). Passing every FASTA the
+    56 parents were in ``hk_reps.faa``; under the precedence below the rest
+    resolved as 6 more from ``tcs_sequences.faa`` (which covers 18 of the 56
+    on its own, 12 of them overlapping ``hk_reps.faa``) and 38 from the
+    screen's own ``reference_analogs/chimera_candidates.faa``. Passing every FASTA the
     pairs table could draw on, and recording which one each sequence came
     from, is what keeps the two inputs consistent.
 
@@ -198,18 +220,41 @@ def run_prostt5(sequences: dict, device: str = "auto",
             gen = model.generate(
                 enc.input_ids,
                 attention_mask=enc.attention_mask,
-                # One decoded state per residue, plus room for the special tokens.
-                max_length=len(aa) + 2,
-                min_length=len(aa) + 1,
+                # Exactly one decoded state per residue. These must be the
+                # ``*_new_tokens`` forms, not ``max_length`` / ``min_length``:
+                # for an encoder-decoder model those count the whole decoder
+                # sequence *including* the ``<pad>`` decoder-start token, so
+                # ``max_length=len(aa)+2`` budgets one start plus len(aa)+1
+                # states. ProstT5 usually emits no EOS at all — it will
+                # happily keep producing 3Di states — so nothing stopped it at
+                # len(aa) and it filled the budget, giving a string exactly
+                # one state too long. Measured on the 50-pair screen: 4 of 5
+                # over-long proteins never emitted EOS, and the one that
+                # matched its input length did so only because it happened to.
+                max_new_tokens=len(aa),
+                min_new_tokens=len(aa),
                 num_beams=num_beams,
                 do_sample=False,          # reproducible ranking — see module docstring
                 early_stopping=True,
                 num_return_sequences=1,
-                repetition_penalty=1.2,
+                # No repetition_penalty. The model card uses 1.2, which is
+                # right for sampling diverse plausible folds and wrong here: a
+                # 3Di string is legitimately repetitive (a long run of `v` is
+                # a helix, a run of `d` a coil), so penalising repeats biases
+                # the output away from exactly the runs that real secondary
+                # structure produces. Measured on WP_011720429.1 it changed 6
+                # of 523 states, and three_di_match reads those states
+                # directly.
             )
         decoded = tokenizer.batch_decode(gen, skip_special_tokens=True)[0]
         three_di = "".join(decoded.split(" "))
         if len(three_di) != len(aa):
+            # With min_new_tokens == max_new_tokens == len(aa) this cannot
+            # fire on the token count, so it is no longer guarding early EOS.
+            # It is kept because it still guards the other way a length can
+            # drift: a vocabulary or tokenizer change in which some state
+            # decodes to more than one character. Every index downstream is a
+            # residue number, so a mismatch must reject rather than pad.
             sys.stderr.write(
                 f"  [reject] {sid}: 3Di length {len(three_di)} != "
                 f"sequence length {len(aa)}; residue numbering would be wrong\n")
