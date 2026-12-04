@@ -13,3 +13,8 @@ PROT_SINGLE          -       420 HAMP        PF00672.10   50   3.0e-18   52.0   
 PROT_SINGLE          -       420 HisKA       PF00512.20   65   4.0e-25   80.0   0.0   1   1   1.0e-24   2.0e-24   76.0   0.0       1     65     250    314     248    316 0.98 -
 PROT_VARIANT         -       610 HAMP_2      PF16360.5    48   7.0e-12   35.0   0.0   1   1   5.0e-11   9.0e-11   31.0   0.0       2     47     205    250     203    252 0.91 -
 PROT_NO_HAMP         -       300 Response_reg PF00072.24  110  1.0e-30   95.0   0.0   1   1   5.0e-30   8.0e-30   91.0   0.0       1    110       5    115       3    117 0.99 -
+#
+# PROT_PHOQ carries only a HAMP_PhoQ (PF26769) hit. Real mined kinases do this:
+# the PhoQ subfamily is too divergent for PF00672, so a HAMP-only profile set
+# reads these proteins as having no HAMP at all.
+PROT_PHOQ            -       460 HAMP_PhoQ   PF26769.1    44   2.6e-10   38.1   0.0   1   1   1.0e-09   2.0e-09   36.0   0.0       1     44     189    234     187    236 0.94 -

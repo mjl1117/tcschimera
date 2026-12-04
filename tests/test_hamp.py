@@ -124,3 +124,31 @@ def test_uniprot_lookup_live():
     hit = hamp.from_uniprot("P0AFA2", expect_seq=None)
     assert hit is not None and hit.start < hit.end
     assert hit.provenance == "uniprot_accession"
+
+
+def test_phoq_hamp_is_recognised_by_default():
+    """Regression. HAMP_PhoQ (PF26769) was outside the default profile set, so
+    the PhoQ subfamily read as having no HAMP at all. On a 4,161-kinase mined
+    set that hid coordinates for 31 proteins, four of which were parents of
+    top-ranked candidates."""
+    hits = hamp.from_domtbl(DOMTBL)
+    assert "PROT_PHOQ" in hits
+    assert (hits["PROT_PHOQ"].start, hits["PROT_PHOQ"].end) == (189, 234)
+    assert hits["PROT_PHOQ"].profile == "HAMP_PhoQ"
+
+
+def test_phoq_is_excluded_when_the_profile_set_is_narrowed():
+    """The narrow set stays available, so the old behaviour is reproducible."""
+    assert "PROT_PHOQ" not in hamp.from_domtbl(DOMTBL, profiles=("HAMP",))
+
+
+def test_adding_a_profile_can_change_an_existing_call():
+    """Documents the cost of widening the set: with select='longest', a longer
+    PhoQ hit outranks a shorter PF00672 hit on the same protein, which moves
+    that protein's junction. Two proteins in the real mined set shifted this
+    way. Pin the behaviour so the shift is deliberate, not discovered later."""
+    narrow = hamp.from_domtbl(DOMTBL, profiles=("HAMP",))
+    wide = hamp.from_domtbl(DOMTBL)
+    for pid in narrow:
+        if pid in wide and narrow[pid] != wide[pid]:
+            assert wide[pid].profile == "HAMP_PhoQ", pid

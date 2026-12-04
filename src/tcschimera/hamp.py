@@ -42,8 +42,18 @@ UNIPROT_ENTRY = "https://rest.uniprot.org/uniprotkb"
 #: Pfam/HMM profile names treated as HAMP. ``HAMP`` alone is the default; the
 #: variants are opt-in because they are not the same domain model and including
 #: them changes which hit "longest" and "best_score" select.
-HAMP_PROFILES = ("HAMP",)
-HAMP_PROFILES_PERMISSIVE = ("HAMP", "HAMP_2", "CovS-like_HAMP")
+#:
+#: ``HAMP_PhoQ`` (PF26769) is in the default set, unlike the other variants.
+#: It is not a borderline relative: PhoQ's HAMP is one of the best
+#: characterised, and the profile exists because that subfamily is too
+#: divergent for PF00672 to catch rather than because it is a different kind of
+#: domain. Leaving it out was not a conservative default but a silent coverage
+#: hole — on a mined set of 4,161 kinases, four of the five top-ranked
+#: candidates lacking coordinates had a clear ``HAMP_PhoQ`` hit (E-values to
+#: 2.6e-10) sitting unread in the same domtbl.
+HAMP_PROFILES = ("HAMP", "PF00672", "HAMP_PhoQ", "PF26769")
+HAMP_PROFILES_PERMISSIVE = ("HAMP", "PF00672", "HAMP_PhoQ", "PF26769",
+                            "HAMP_2", "CovS-like_HAMP")
 
 Select = Literal["longest", "best_score"]
 
@@ -57,7 +67,7 @@ Coords = Literal["ali", "env"]
 #: Used by :func:`domain_bounds`; a profile is matched on either its name or
 #: its accession, because domtbl files in the wild carry one or the other.
 DOMAIN_SETS: dict[str, tuple[str, ...]] = {
-    "hamp": ("HAMP", "PF00672"),
+    "hamp": ("HAMP", "PF00672", "HAMP_PhoQ", "PF26769"),
     "dhp": ("HisKA", "PF00512", "PF07730", "PF08447", "PF13589", "PF13188"),
     "ca": ("HATPase_c", "PF02518", "PF13581", "PF13426", "PF08448"),
 }
@@ -161,8 +171,9 @@ def from_domtbl(path: str | Path, profiles: Iterable[str] = HAMP_PROFILES,
         The ``--domtblout`` file. Comment lines and short rows are skipped.
     profiles:
         Profile names or Pfam accessions counted as HAMP. Defaults to
-        ``("HAMP",)``; pass :data:`HAMP_PROFILES_PERMISSIVE` to also accept
-        ``HAMP_2`` and ``CovS-like_HAMP``.
+        :data:`HAMP_PROFILES`, which covers ``HAMP``/PF00672 and
+        ``HAMP_PhoQ``/PF26769; pass :data:`HAMP_PROFILES_PERMISSIVE` to also
+        accept ``HAMP_2`` and ``CovS-like_HAMP``.
     select:
         How to choose when a protein has several accepted hits. ``"longest"``
         (default) takes the widest; ``"best_score"`` the highest domain score.
