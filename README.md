@@ -168,7 +168,9 @@ Two things are deliberately absent. A `phase_match` tier computed as `junction_p
 
 `screen` reads AlphaFold pLDDT over the junction region and the kinase core only. AlphaFold assigns ~30–50 to membrane-embedded helices as a matter of course, so a global mean ranks transmembrane kinases by how much membrane they contain. The TM mean is reported and never consulted. A missing structure fails rather than passes, and a region whose bounds had to be estimated from the junction is flagged on the row — an estimated window can sit over the wrong residues while its mean still looks confident.
 
-Expect a high flag rate on real data. Over 4,161 mined kinases, 2,871 junctions were callable and 91% of those carried at least one flag. That is the tool being honest about poorly-annotated parents, not a malfunction.
+Expect a high flag rate on real data. Over 4,161 mined kinases, 2,872 junctions were callable and 92% of those carried at least one flag. That is the tool being honest about poorly-annotated parents, not a malfunction.
+
+Most of that 92% is annotation coverage rather than junction quality. Only 916 of those parents had a HAMP domain in the Pfam scan; the other 1,956 carry `no-HAMP-annotation`, which says the placement came from predicted membrane helices alone and could never have been clean. Among the 916 annotated parents the rate is 75%, and that is the number that reflects the caller. `check_junction_flag_rate` scores the annotated parents only, for the same reason — over the whole set it would fail a correct run on an unannotated input, where 100% flagged is the right answer.
 
 ## Where the junctions come from
 

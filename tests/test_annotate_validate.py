@@ -119,9 +119,13 @@ def test_entrez_email_has_no_default():
 # =========================================================== validate
 
 class _J:
-    def __init__(self, junction, clean=True):
+    def __init__(self, junction, clean=True, flag=None):
         self.junction = junction
-        self.clean = clean
+        # A real Junction derives clean from flag; keep the two consistent
+        # whenever a flag is supplied so a stub cannot assert something the
+        # real class could never produce.
+        self.flag = "" if flag is None else flag
+        self.clean = (self.flag == "") if flag is not None else clean
 
 
 def test_contaminant_in_kinase_annotation_fails():
@@ -164,6 +168,34 @@ def test_realistic_flag_rate_passes():
     """Real mined sets run ~70-75% flagged; that is expected, not a failure."""
     js = {f"p{i}": _J(100, clean=(i < 3)) for i in range(10)}
     assert validate.check_junction_flag_rate(js).status == validate.PASS
+
+
+def test_unannotated_parents_do_not_count_against_the_caller():
+    """Without a HAMP annotation every call is flagged by construction.
+
+    Counting those parents made the check fail on a correct run: on 4,161
+    mined kinases with annotations withheld the rate is exactly 100%.
+    """
+    js = {f"p{i}": _J(100, flag="no-HAMP-annotation") for i in range(90)}
+    js.update({f"a{i}": _J(100, flag="" if i < 3 else "junction-outside-annotated-HAMP")
+               for i in range(10)})
+    c = validate.check_junction_flag_rate(js)
+    assert c.status == validate.PASS
+    assert "7/10" in c.message
+    assert "90 unannotated parents excluded" in c.message
+
+
+def test_all_unannotated_warns_rather_than_passing_or_failing():
+    js = {f"p{i}": _J(100, flag="no-HAMP-annotation") for i in range(10)}
+    c = validate.check_junction_flag_rate(js)
+    assert c.status == validate.WARN
+    assert "says nothing about the caller" in c.message
+
+
+def test_broken_caller_is_still_caught_among_annotated_parents():
+    js = {f"a{i}": _J(100, flag="junction-outside-annotated-HAMP") for i in range(10)}
+    js.update({f"p{i}": _J(100, flag="no-HAMP-annotation") for i in range(50)})
+    assert validate.check_junction_flag_rate(js).status == validate.FAIL
 
 
 def test_product_not_containing_cds_fails():

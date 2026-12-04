@@ -260,6 +260,15 @@ def map_sk_crossover(part, min_identity: float = 12.0, motif_search: tuple = (16
     if part.hamp_start:
         anchor_end = part.hamp_start - 1
     else:
+        # No annotated HAMP boundary, so the anchor comes from predicted
+        # membrane helices and the placement is heuristic. Say so on every such
+        # call. Previously the flags only reported *how* a heuristic placement
+        # went wrong — a missing motif, a missing H-box — so a protein with no
+        # detectable HAMP at all could return a confident, unflagged junction
+        # while being the least trustworthy call in the set. One mined kinase
+        # whose only domains were HisKA and HATPase_c did exactly that and
+        # ranked 4th among 47,731 candidate pairs.
+        flags.append("no-HAMP-annotation")
         segs = [s for s in transmembrane_segments(q[:limit])]
         if not segs:
             return Mapped(part.part_id, "HAMP_AS2", col_full, full_ref[col_full - 1], None, "-",

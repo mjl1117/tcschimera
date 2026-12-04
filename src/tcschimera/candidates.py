@@ -280,6 +280,17 @@ class Pair:
     seam_compatible: bool
     seam_pattern_acceptor: str = ""
     seam_pattern_donor: str = ""
+    flag_acceptor: str = ""
+    flag_donor: str = ""
+
+    @property
+    def clean(self) -> bool:
+        """Whether *both* parents' junctions were called without a flag.
+
+        One flagged parent is one untrustworthy half of a construct, so this is
+        an AND rather than a count.
+        """
+        return not self.flag_acceptor and not self.flag_donor
 
     def as_dict(self) -> dict:
         return {
@@ -294,6 +305,14 @@ class Pair:
             "seam_compatible": self.seam_compatible,
             "seam_pattern_acceptor": self.seam_pattern_acceptor,
             "seam_pattern_donor": self.seam_pattern_donor,
+            # Carried on every row on purpose. The ranking metrics say nothing
+            # about whether the junction they describe was placed from an
+            # annotation or guessed, so a reader of this file could not tell a
+            # well-founded candidate from a heuristic one without re-running
+            # the junction caller.
+            "flag_acceptor": self.flag_acceptor,
+            "flag_donor": self.flag_donor,
+            "clean": self.clean,
         }
 
 
@@ -336,7 +355,8 @@ def find_pairs(seqs: dict[str, str], junctions: dict[str, Junction],
                 motif_score=ja.score + jb.score,
                 seam_fraction=seam.fraction, seam_compatible=seam.compatible,
                 seam_pattern_acceptor=seam.pattern_a,
-                seam_pattern_donor=seam.pattern_b))
+                seam_pattern_donor=seam.pattern_b,
+                flag_acceptor=ja.flag, flag_donor=jb.flag))
     return pairs
 
 

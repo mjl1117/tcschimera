@@ -144,15 +144,30 @@ def check_junction_flag_rate(junctions, max_flagged: float = 0.95,
 
     A flag rate that reaches 100% means the caller has stopped working rather
     than become cautious, and nothing downstream would say so — every design
-    would simply carry a warning. The default bound is deliberately loose:
-    real mined sets run around 70-75% flagged, which is expected.
+    would simply carry a warning.
+
+    The rate is computed over parents that *had* a HAMP annotation only.
+    A parent with no annotated HAMP carries ``no-HAMP-annotation`` by
+    construction, so a clean call was never available to it; counting those
+    parents would make the check fail on a correct run over an unannotated
+    set, where 100% flagged is the honest answer rather than a defect.
+    Among annotated parents real mined sets run around 70-75% flagged.
     """
     if not junctions:
         return Check(check_id, WARN, "no junctions called (pipeline incomplete)")
-    total = len(junctions)
-    flagged = sum(1 for j in junctions.values() if not j.clean)
+    annotated = {p: j for p, j in junctions.items()
+                 if "no-HAMP-annotation" not in getattr(j, "flag", "")}
+    skipped = len(junctions) - len(annotated)
+    note = f" ({skipped} unannotated parents excluded)" if skipped else ""
+    if not annotated:
+        return Check(check_id, WARN,
+                     f"no parent had a HAMP annotation ({len(junctions)} "
+                     "junctions, all placed heuristically) — the flag rate "
+                     "says nothing about the caller here")
+    total = len(annotated)
+    flagged = sum(1 for j in annotated.values() if not j.clean)
     rate = flagged / total
-    msg = f"{flagged}/{total} junctions flagged ({rate:.0%})"
+    msg = f"{flagged}/{total} annotated junctions flagged ({rate:.0%}){note}"
     if rate >= max_flagged:
         return Check(check_id, FAIL,
                      msg + f" — at or above the {max_flagged:.0%} bound; the "
