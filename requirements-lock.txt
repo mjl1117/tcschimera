@@ -4,8 +4,8 @@
 #   pip install -e . --no-deps
 #
 # pyproject.toml carries the permissive ranges a library should declare; this
-# file is for reproducing a known-good environment. Verified on Python 3.14.3
-# (macOS/arm64), 108 tests, 1 xfail.
+# file is for reproducing a known-good environment. Which Python versions the
+# suite passes on is recorded by CI, not here (.github/workflows/ci.yml).
 biopython==1.86
 pytest==9.0.2
 PyYAML==6.0.3

@@ -1,5 +1,10 @@
 # tcschimera
 
+[![CI](https://github.com/mjl1117/tcschimera/actions/workflows/ci.yml/badge.svg)](https://github.com/mjl1117/tcschimera/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Bacteria sense their surroundings with two-component systems: one protein detects a signal, its partner switches genes on in response. Replace the detecting half and the pair becomes a sensor for a molecule of your choosing — provided you join the two halves at the right residue. Finding that residue is what this package is for.
+
 Design chimeric two-component signalling constructs: transfer a published crossover point onto new parent proteins, then emit the SOEing/Gibson primers and assembly plan to build them.
 
 ## Why this exists
@@ -30,6 +35,37 @@ Python ≥3.10. The only hard dependency is biopython; `pip install -e '.[dev]'`
 pytest                      # offline suite
 pytest -m network           # also hit the UniProt REST API
 ```
+
+CI runs the offline suite (245 tests) on Python 3.10, 3.11, 3.12, 3.13 and 3.14. The network-marked tests are excluded there — they depend on UniProt being up. `requirements-lock.txt` pins the exact dependency versions the suite is verified against.
+
+## Quickstart
+
+From a fresh clone, one command to a complete build package. The demo config is YAML, so install that extra:
+
+```bash
+pip install -e '.[yaml]'
+tcschimera design --parts examples/example_parts.csv \
+                  --config examples/config_demo.yaml --out build/
+```
+
+```
+WARNING: using the packaged SYNTHETIC chassis. Cassette, reporter and promoter sequences are placeholders and must not be ordered. Pass --chassis with your own definition (docs/chassis.md).
+15 designs, 17 LETs, 50 oligos, 39 PCRs -> build
+```
+
+That runs offline in under a second and writes 11 files to `build/`: the order sheet is `build/primers.csv`, the design matrix is `build/designs.csv`, and `build/qc_report.md` lists the library composition and every flagged junction transfer (11 of 46 on this input). The warning is not boilerplate — these oligos are built against the placeholder chassis and must not be ordered.
+
+The two oligos that span a junction, from `build/primers.csv`:
+
+```
+id,name,direction,sequence_5to3,length_nt,gc_pct,tm_anneal_C,tm_full_C,tail_nt,anneal_nt,fragment,n_lets,notes
+...
+DEMO011,CusS_1-250aa_R,R,TTCCACGCGTTTCGCCATgtggttaaagctcagcaccagc,40,55.0,61.1,73.6,18,22,CusS_1-250aa,1,
+DEMO012,LiaS_117-360aa_F,F,GTGCTGAGCTTTAACCACatggcgaaacgcgtggaac,37,54.1,61.6,71.4,18,19,LiaS_117-360aa,1,
+...
+```
+
+Uppercase is the non-template overlap tail, lowercase anneals to the template. CusS contributes residues 1–250 and LiaS 117–360 — the mid-HAMP junction transferred from the published NarX Asn218│Met219 boundary.
 
 ## Worked example
 
