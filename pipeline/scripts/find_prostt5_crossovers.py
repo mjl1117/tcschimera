@@ -68,6 +68,7 @@ Usage:
 junction columns are missing.
 """
 import argparse
+import collections
 import re
 import sys
 from pathlib import Path
@@ -124,10 +125,32 @@ def load_hamp_starts(domtbl_path: str) -> dict:
     return {p: v[0] for p, v in hamp_starts.items()}
 
 
-def load_sequences(fasta_path: str) -> dict:
-    """Return {seq_id: sequence_str} from FASTA."""
+def load_sequences(fasta_paths) -> tuple[dict, dict]:
+    """Return ``({seq_id: sequence}, {seq_id: file it came from})``.
+
+    Takes one path or several. The screen's parents are not guaranteed to live
+    in a single FASTA: ``hk_reps.faa`` is re-curated by genus as the mining
+    stages are re-run, so a screen table written before a re-curation names
+    parents that file no longer holds. On the 50-pair HAMP screen only 12 of
+    56 parents were in ``hk_reps.faa``; the rest were split between
+    ``tcs_sequences.faa`` (18) and the screen's own
+    ``reference_analogs/chimera_candidates.faa`` (38). Passing every FASTA the
+    pairs table could draw on, and recording which one each sequence came
+    from, is what keeps the two inputs consistent.
+
+    First file to define an id wins, so pass the most authoritative first.
+    """
     from Bio import SeqIO
-    return {r.id: str(r.seq) for r in SeqIO.parse(fasta_path, "fasta")}
+    if isinstance(fasta_paths, (str, Path)):
+        fasta_paths = [fasta_paths]
+    seqs: dict[str, str] = {}
+    source: dict[str, str] = {}
+    for path in fasta_paths:
+        for record in SeqIO.parse(path, "fasta"):
+            if record.id not in seqs:
+                seqs[record.id] = str(record.seq)
+                source[record.id] = str(path)
+    return seqs, source
 
 
 def run_prostt5(sequences: dict, device: str = "auto",
@@ -136,8 +159,11 @@ def run_prostt5(sequences: dict, device: str = "auto",
 
     Returns ``({seq_id: "3di string"}, [ids that were rejected])``.
 
-    Downloads Rostlab/ProstT5 on first run (~2.5 GB); later runs use the
-    HuggingFace cache.
+    Downloads Rostlab/ProstT5 on first run; later runs use the HuggingFace
+    cache. It is a ProtT5-XL derivative, 2.82 B parameters, so the checkpoint
+    is ~11 GB per weight format and the cache holds ~14 GB once the tokenizer
+    and config are in -- budget for that, not for the ~2.5 GB this docstring
+    used to claim.
 
     The AA->3Di direction is a seq2seq translation: the input is prefixed with
     ``<AA2fold>``, residues are space-separated and upper-cased, and the decoder
@@ -154,7 +180,7 @@ def run_prostt5(sequences: dict, device: str = "auto",
 
     device = pick_device(device)
     print(f"  Loading ProstT5 (Rostlab/ProstT5) on {device} "
-          "— first run downloads ~2.5 GB ...")
+          "— first run downloads ~11 GB ...")
     tokenizer = T5Tokenizer.from_pretrained("Rostlab/ProstT5", do_lower_case=False)
     model = AutoModelForSeq2SeqLM.from_pretrained("Rostlab/ProstT5").to(device)
     # Half precision is a CUDA-only shortcut; fp16 T5 on MPS produces NaNs.
@@ -254,7 +280,17 @@ def main():
                         help="Sensor-swap screen TSV with acceptor / donor and "
                              "junction_pos_a / junction_pos_b columns, e.g. "
                              "results/chimera_screen/hamp_chimera_screen.tsv")
-    parser.add_argument("--hk_fasta",  required=True)
+    parser.add_argument("--hk_fasta", required=True, nargs="+",
+                        help="One or more protein FASTAs covering the pairs "
+                             "table's parents. The first file to define an id "
+                             "wins. The screen's parents are often split "
+                             "across files — see load_sequences.")
+    parser.add_argument("--allow-missing-parents", action="store_true",
+                        dest="allow_missing_parents",
+                        help="Score the pairs whose parents are present "
+                             "instead of refusing. Off by default: a table "
+                             "silently covering a fraction of the pairs looks "
+                             "the same as a table covering all of them.")
     parser.add_argument("--domtbl",    default=None,
                         help="Optional. Only used as a fallback anchor for a "
                              "pair with no junction columns.")
@@ -300,8 +336,9 @@ def main():
         return
 
     hamp_starts = load_hamp_starts(args.domtbl) if args.domtbl else {}
-    all_seqs = load_sequences(args.hk_fasta)
-    print(f"Loaded {len(pairs)} candidate pairs and {len(all_seqs)} HK sequences")
+    all_seqs, seq_source = load_sequences(args.hk_fasta)
+    print(f"Loaded {len(pairs)} candidate pairs and {len(all_seqs)} HK "
+          f"sequences from {len(args.hk_fasta)} FASTA(s)")
 
     def anchor_of(pid: str, row, column: str) -> int | None:
         """The called junction for this parent, else its HAMP start."""
@@ -314,12 +351,27 @@ def main():
     seqs_to_embed = {p: all_seqs[p] for p in protein_ids if p in all_seqs}
     absent = [p for p in protein_ids if p not in all_seqs]
     if absent:
-        print(f"  {len(absent)} candidate protein(s) absent from the FASTA, "
-              f"e.g. {absent[:3]}")
+        affected = sum(1 for _, r in pairs.iterrows()
+                       if r["acceptor"] in absent or r["donor"] in absent)
+        message = (f"{len(absent)} of {len(protein_ids)} parent(s) named by "
+                   f"{args.pairs} are absent from the FASTA(s) given, which "
+                   f"costs {affected} of {len(pairs)} pairs: "
+                   f"{', '.join(absent[:6])}"
+                   + (" ..." if len(absent) > 6 else ""))
+        if not args.allow_missing_parents:
+            # Scoring a third of the pairs and writing the same filename as a
+            # full run is how the earlier version of this stage went unnoticed.
+            sys.exit(message + "\nPass every FASTA the pairs table draws on "
+                     "(--hk_fasta takes several), or --allow-missing-parents "
+                     "to score the rest anyway.")
+        print("  " + message)
     if not seqs_to_embed:
         print("No candidate sequences found in FASTA — writing empty output.")
         pd.DataFrame(columns=empty_cols).to_csv(out_tsv, sep="\t", index=False)
         return
+    by_file = collections.Counter(seq_source[p] for p in seqs_to_embed)
+    for path, n in by_file.most_common():
+        print(f"    {n:4d} parent sequence(s) from {path}")
 
     print(f"Running ProstT5 on {len(seqs_to_embed)} sequences ...")
     three_di, rejected = run_prostt5(seqs_to_embed, device=args.device,

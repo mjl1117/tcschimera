@@ -608,20 +608,51 @@ the 3Di token is identical between the donor and chassis HK represent structural
 local environments — low-disruption crossover points.
 
 **Scoring:**
-- `three_di_score`: 1.0 if tokens identical, 0.0 otherwise (simplified; full Foldseek 3Di
-  substitution matrix can be substituted for finer resolution)
-- `phase_penalty`: 0.5 if the crossover shifts heptad register by non-multiple of 7
-- `combined_score` = `three_di_score` − `phase_penalty`
+- `three_di_match`: 1.0 if the two 3Di states are identical, 0.0 otherwise. Binary on purpose —
+  the full Foldseek 3Di substitution matrix (`mat3di.out`) is not vendored here, and a
+  hand-written approximation to it would be a worse input than an honest indicator.
+- Windows are aligned **junction to junction**, not by absolute residue number: offset 0 is each
+  parent's own called junction, and the window runs −`half_window`..+`half_window`.
+- There is no phase term. The `phase_penalty` / `combined_score` this section used to describe
+  were removed: the penalty compared `(pos - hamp_start) % 7` for both parents where both
+  positions were derived identically, so the test was always true — 0 firings over 188,160
+  position/boundary combinations. Measured against its own null the phase-match criterion
+  agreed on 14.23% of 129,286 pairs where uniform chance is 14.29%. Absolute-residue `% 7` is
+  not a heptad register unless the coil starts at residue 1.
+- Generation is deterministic (`do_sample=False`, beam search). The model card's AA2fold
+  settings use `do_sample=True, temperature=1.2`, which returns a different 3Di string per call
+  — fine for exploring folds, wrong for a ranking that must reproduce.
 
 **Note on SCHEMA/RASPP:** SCHEMA (Voigt 2002) is the gold standard crossover scoring method
 and uses residue-residue contact maps from solved or AF2-predicted structures. ProstT5 is used
 here as a no-structure alternative. When AF2 structures become available, replace with SCHEMA.
 
-**Model:** Rostlab/ProstT5 (~2 GB, downloaded once from HuggingFace). Set `prostt5_device: mps`
-in config.yaml for Apple Silicon acceleration.
+**Model:** Rostlab/ProstT5 (~11 GB per weight format, downloaded once from HuggingFace; the
+cache holds ~14 GB). It is a ProtT5-XL derivative at 2.82 B parameters, not a small model.
+`prostt5_device` defaults to `auto`, which prefers MPS, then CUDA, then CPU; ~22 min for
+27,000 residues at `num_beams=3` on an M-series GPU. A generated 3Di string is not guaranteed
+to match its input length, and every downstream index is a residue number, so proteins whose
+3Di length differs are **rejected by id** into `results/crossover/prostt5_rejected.txt`
+rather than padded or truncated into alignment.
+
+**Inputs:** the pairs table is `results/chimera_screen/hamp_chimera_screen.tsv` — the
+HAMP-centric sensor-swap screen. `hk_fasta` takes **several** FASTAs, because the screen's
+parents are not all in one: `hk_reps.faa` is re-curated by genus as the mining stages re-run,
+and on the 50-pair screen it held 12 of 56 parents, with 18 in `tcs_sequences.faa` and 38 in
+`chimera_screen/reference_analogs/chimera_candidates.faa`.
 
 **Output:** `results/crossover/prostt5_crossover_scores.tsv`
-Empty if no `HK_sensor_swap` candidates exist (expected with small genome sets).
+
+Two failure modes here are errors rather than empty results, because both previously produced
+a plausible file:
+- A pairs table with no `acceptor`/`donor` columns. This stage used to read the regulator
+  DBD-swap table and filter `chimera_type == "HK_sensor_swap"` against 198 rows that could not
+  contain it, writing a header and no rows on every run. This section used to say "Empty if no
+  `HK_sensor_swap` candidates exist (expected with small genome sets)" — that sentence was the
+  cover story for a stage that had never once produced a row.
+- A parent named by the pairs table that none of the given FASTAs holds. Scoring the subset
+  under the filename a full run uses is indistinguishable from a full run. Pass
+  `--allow-missing-parents` to override deliberately.
 
 ---
 
@@ -949,7 +980,7 @@ but are excluded from `rule all` and from the Snakemake DAG.
 | `rfdiffusion_partial_T` | 0.15 | Noise level for partial diffusion (0.1–0.2 = conservative redesign) |
 | `ncbi_email` | `your@email.here` | Required by NCBI Entrez policy; set before running `fetch_promoters` |
 | `promoter_upstream_bp` | 300 | bp upstream of CDS start to extract per promoter |
-| `prostt5_device` | `cpu` | PyTorch device: `cpu` / `mps` (Apple Silicon) / `cuda` |
+| `prostt5_device` | `auto` | PyTorch device. `auto` prefers `mps`, then `cuda`, then `cpu`. Do not pin this to `cpu` |
 | `crossover_top_n` | 5 | Top N crossover positions to report per candidate pair |
 | `af3_top_n` | 10 | Top N RR candidates to screen with AF3 |
 | `af3_run_local` | `false` | Set `true` to run AF3 locally after JSON preparation |

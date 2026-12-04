@@ -2,16 +2,21 @@
 """Checks for the parts of find_prostt5_crossovers.py that need no model.
 
 Run with ``python scripts/test_find_prostt5_crossovers.py`` (or under pytest).
-The ProstT5 translation itself is not covered here — it needs torch and a
-2.5 GB download — but everything that indexes residues is, because that is
+The ProstT5 translation itself is not covered here — it needs torch and an
+11 GB download — but everything that indexes residues is, because that is
 where the previous version went wrong.
 """
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from find_prostt5_crossovers import score_crossover_points, three_di_match  # noqa: E402
+from find_prostt5_crossovers import (load_sequences,  # noqa: E402
+                                     score_crossover_points, three_di_match)
+
+SCRIPT = Path(__file__).resolve().parent / "find_prostt5_crossovers.py"
 
 
 def test_match_is_binary():
@@ -123,6 +128,51 @@ def test_old_phase_penalty_was_dead_code():
     # It fired only where max(0, ...) clamped one window and not the other,
     # i.e. exactly where the comparison had already become meaningless.
     assert not old_phase_ok(0, 3, 5)
+
+
+def test_several_fastas_merge_with_first_file_winning():
+    """The screen's parents are split across FASTAs, so the loader takes
+    several. Precedence must be the order given, and the source of each
+    sequence must be recoverable — that is what makes a later disagreement
+    between a pairs table and a re-curated FASTA diagnosable."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "a.faa").write_text(">P1\nAAAA\n>P2\nCCCC\n")
+        (tmp / "b.faa").write_text(">P2\nDDDD\n>P3\nEEEE\n")
+        seqs, source = load_sequences([tmp / "a.faa", tmp / "b.faa"])
+        assert seqs == {"P1": "AAAA", "P2": "CCCC", "P3": "EEEE"}
+        assert source["P2"].endswith("a.faa")       # first file wins
+        assert source["P3"].endswith("b.faa")
+        # A single path, not in a list, must still work.
+        single, _ = load_sequences(tmp / "b.faa")
+        assert single == {"P2": "DDDD", "P3": "EEEE"}
+
+
+def test_parents_missing_from_the_fasta_are_refused_not_quietly_dropped():
+    """A pairs table whose parents are absent used to cost rows silently.
+
+    As wired, this stage was given ``hk_reps.faa``, which held 12 of the 50-
+    pair screen's 56 parents; it would have written a plausible-looking table
+    covering a fraction of the pairs under the same filename a full run uses.
+    The run must fail and name what is missing instead.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "pairs.tsv").write_text(
+            "acceptor\tdonor\tjunction_pos_a\tjunction_pos_b\n"
+            "P1\tP2\t30\t30\n"
+            "P1\tGONE\t30\t30\n")
+        (tmp / "seqs.faa").write_text(">P1\n" + "A" * 80 + "\n>P2\n" + "C" * 80 + "\n")
+        cmd = [sys.executable, str(SCRIPT),
+               "--pairs", str(tmp / "pairs.tsv"),
+               "--hk_fasta", str(tmp / "seqs.faa"),
+               "--outdir", str(tmp / "out")]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        assert p.returncode != 0, "a missing parent must fail the run"
+        assert "GONE" in p.stdout + p.stderr
+        assert "1 of 3 pairs" in p.stdout + p.stderr or "costs 1 of 2" in p.stdout + p.stderr
+        # and no output file was written under the name a full run would use
+        assert not (tmp / "out" / "prostt5_crossover_scores.tsv").exists()
 
 
 if __name__ == "__main__":

@@ -10,14 +10,17 @@ rule prostt5_crossover_scoring:
     never fire, and the criterion itself measures at chance. See the module
     docstring of scripts/find_prostt5_crossovers.py.
 
-    Model: Rostlab/ProstT5 (~2.5 GB, downloaded once from HuggingFace).
+    Model: Rostlab/ProstT5 (~11 GB, downloaded once from HuggingFace; the
+    cache holds ~14 GB). 2.82 B parameters, ~22 min for 27,000 residues with
+    num_beams=3 on an M-series GPU.
     Device: auto (default; prefers mps, then cuda) | mps | cuda | cpu — set
     prostt5_device in config.yaml.
 
     Outputs an empty TSV only if the screen itself found no pairs. An input
     table without acceptor/donor columns is now an error, not an empty result:
     silently filtering every row is how this stage came to produce nothing for
-    months while appearing to succeed.
+    months while appearing to succeed. A parent the given FASTAs do not hold
+    is likewise an error — see hk_fasta below.
 
     Note: SCHEMA/RASPP is the gold standard crossover scoring method when contact
     maps are available from AF2 or PDB structures. ProstT5 is used here as a
@@ -28,7 +31,16 @@ rule prostt5_crossover_scoring:
         # that table holds regulator DBD swaps only, so this rule produced an
         # empty file on every run until it was repointed here.
         pairs="results/chimera_screen/hamp_chimera_screen.tsv",
-        hk_fasta="results/representatives/hk_reps.faa",
+        # Every FASTA the screen's parents can come from, most authoritative
+        # first. One file is not enough: hk_reps.faa is re-curated by genus as
+        # the mining stages are re-run, so a screen written before a
+        # re-curation names parents it no longer holds — on the 50-pair screen
+        # it held 12 of 56. The rest are in tcs_sequences.faa (18) and the
+        # screen's own reference_analogs FASTA (38). The script refuses rather
+        # than scoring the subset it can.
+        hk_fasta=["results/representatives/hk_reps.faa",
+                  "results/tcs_sequences.faa",
+                  "results/chimera_screen/reference_analogs/chimera_candidates.faa"],
         domtbl="results/domains/hk_reps_domtbl.txt"
     output:
         "results/crossover/prostt5_crossover_scores.tsv"
