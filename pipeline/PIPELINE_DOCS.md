@@ -599,13 +599,59 @@ Sequences stored in `data/reference/promoter_sequences/`.
 
 ### Stage 21: ProstT5 Crossover Scoring (`workflow/rules/crossover.smk`)
 
-**Purpose:** Find optimal crossover positions within the HAMP-DHp junction for HK sensor swap
-chimeras, without requiring solved structures.
+**Purpose:** *Intended* to find optimal crossover positions within the HAMP-DHp junction for HK
+sensor swap chimeras without requiring solved structures. **It does not achieve this, and the
+output must not be used to choose a crossover point.** See "What this stage actually measures"
+below. The stage is retained as a diagnostic and because the translation step is reusable.
 
 **Method:** ProstT5 (Rostlab/ProstT5, Heinzinger 2023) encodes each amino acid residue as a
 3Di structural alphabet token (the same 20-token alphabet used by Foldseek). Positions where
-the 3Di token is identical between the donor and chassis HK represent structurally similar
-local environments — low-disruption crossover points.
+the 3Di token is identical between the donor and chassis HK were taken to represent
+structurally similar local environments — low-disruption crossover points.
+
+**What this stage actually measures.** Validated against its own nulls on 2026-12-04 by
+`scripts/validate_prostt5_discrimination.py` (50 pairs, 56 parents, 26,766 residues; re-run it
+rather than trusting these figures):
+
+| quantity | value |
+|---|---|
+| window-mean 3Di agreement, real pairs | 0.7410 (median 0.7561, min 0.146, max 0.976) |
+| state-frequency chance, Σpᵢ² | 0.1690 — the **wrong** null, all parents are homologous HKs |
+| shuffled pairs at their own anchors | 0.6888 |
+| AUC, real vs shuffled | **0.643, 95% CI [0.554, 0.726]** |
+| pair-specific excess, \|offset\| ≤ 3 | +0.0195 |
+| pair-specific excess, \|offset\| ≥ 10 | **+0.0691** |
+| agreeing positions that are v–v (both helical) | 62.8% |
+| Spearman ρ with `junction_identity` | 0.215 |
+
+Three consequences, in order of importance:
+
+1. **The top-N output is not a ranking.** `three_di_match` is binary, so a 41-position window
+   ties heavily at 1.0, and the sort breaks ties by `|offset|` — deliberately, so a tie prefers
+   the junction already called. The top N is therefore "the N matching positions nearest the
+   called junction" by construction. On the 50-pair screen all 250 reported positions scored
+   1.0 and 245 sat at offsets −3..+3. That is the tiebreak, not structure.
+2. **The apparent peak at the junction is the anchoring, not the pairing.** Agreement is 0.9229
+   within ±3 against 0.6209 beyond ±10, which looks like strong localisation — but shuffled
+   pairs reproduce almost all of it (0.9033 and 0.5518). At 13 of the 41 offsets the real and
+   shuffled means are identical to three decimals. The junction is placed by snapping to the
+   conserved HAMP `N-x-(M/L/I/V)` motif, so both parents are aligned on the same conserved
+   sequence and the local 3Di is shared by *any* pair of these proteins. The pair-specific
+   excess is **larger in the flanks (+0.069) than at the junction (+0.020)** — the opposite of
+   the reading this stage was built on.
+3. **Much of the score is "both are in a helix."** `v` alone is 35.1% of all states and 62.8%
+   of agreements are v–v. Excluding those, real agreement falls to 0.5155 against a shuffled
+   0.4271.
+
+To become usable for ranking, the stage would have to emit the pair-specific excess over an
+anchor-matched shuffled baseline instead of a top-N of a binary score — and that signal is weak
+and sits away from the junction. The one point in its favour is that it is not redundant with
+the screen's existing criteria (ρ = 0.215 with `junction_identity`, −0.008 with
+`sensor_identity`, −0.124 with `motif_score`), so whatever it carries is at least its own.
+
+**Caveat on the AUC:** the positive class is pairs that passed the screen's own filters, not
+functional chimeras. There are no functional labels in this project, so nothing here measures
+whether a chimera works.
 
 **Scoring:**
 - `three_di_match`: 1.0 if the two 3Di states are identical, 0.0 otherwise. Binary on purpose —
@@ -654,6 +700,21 @@ a plausible file:
 - A parent named by the pairs table that none of the given FASTAs holds. Scoring the subset
   under the filename a full run uses is indistinguishable from a full run. Pass
   `--allow-missing-parents` to override deliberately.
+
+**Validation:** `scripts/validate_prostt5_discrimination.py` produces the numbers in the table
+above and writes them to `results/crossover/prostt5_discrimination.json`. It caches the 3Di
+strings to `results/crossover/three_di_cache.json`, which matters: the scoring stage persists
+only the scores, so without the cache every re-analysis pays the ~22 min model cost again.
+
+```bash
+python scripts/validate_prostt5_discrimination.py \
+    --pairs results/chimera_screen/hamp_chimera_screen.tsv \
+    --hk_fasta results/representatives/hk_reps.faa \
+               results/tcs_sequences.faa \
+               results/chimera_screen/reference_analogs/chimera_candidates.faa \
+    --cache results/crossover/three_di_cache.json \
+    --json_out results/crossover/prostt5_discrimination.json
+```
 
 ---
 

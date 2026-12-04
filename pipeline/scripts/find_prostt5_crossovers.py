@@ -5,15 +5,46 @@ For each HK sensor-swap candidate pair (acceptor HK + donor HK):
   1. Translate both full-length sequences to Foldseek 3Di with ProstT5
   2. Walk a window centred on each parent's called junction
   3. Score each position by whether the two 3Di states agree
-  4. Output ranked crossover candidates
+  4. Output the top-N positions per pair
 
 A 3Di state describes a residue's local tertiary environment, so positions where
 donor and chassis agree are positions where the fusion changes the local fold
 least. That is a weaker criterion than a contact map, and it is the reason this
 exists: SCHEMA/RASPP needs structures, ProstT5 needs only sequence.
 
-Four corrections against the earlier version of this script, stated here rather
-than made quietly, because all four changed the output:
+DO NOT USE THE TOP-N OUTPUT TO CHOOSE A CROSSOVER POINT
+-------------------------------------------------------
+It is not a ranking, and it looks like one. ``three_di_match`` is binary, so a
+41-position window produces many ties at 1.0, and the sort breaks ties by
+``|offset|`` — deliberately, so a tie prefers the junction already called. The
+top N is therefore "the N matching positions nearest the called junction" by
+construction, whatever the structure says. On the 50-pair HAMP screen every one
+of the 250 reported positions scored 1.0 and 245 of them sat at offsets -3..+3.
+
+Measured against its own nulls by ``validate_prostt5_discrimination.py``
+(2026-12-04, 50 pairs, 56 parents, 26,766 residues):
+
+  * Window-mean agreement separates screen-selected pairs from arbitrary ones
+    only weakly: AUC 0.643, 95% CI [0.554, 0.726] against shuffled pairs
+    scored at their own anchors.
+  * The sharp peak at the junction (0.9229 within +/-3 against 0.6209 beyond
+    +/-10) is almost entirely reproduced by **shuffled** pairs. The
+    pair-specific excess is +0.020 within +/-3 and +0.069 beyond +/-10 — that
+    is, larger in the flanks than at the junction. At 13 of 41 offsets the real
+    and shuffled means are identical to three decimals. The peak reports the
+    conserved HAMP ``N-x-(M/L/I/V)`` motif that the anchor was snapped to,
+    shared by any pair of these proteins, not the compatibility of the pair.
+  * 62.8% of agreeing positions are v-v, i.e. both residues helical. Much of
+    the score is "both are in a helix".
+
+So treat this stage as diagnostic. To be usable for ranking it would have to
+emit the pair-specific excess over an anchor-matched shuffled baseline rather
+than a top-N of a binary score, and that signal is weak and sits away from the
+junction. The one point in its favour: it is not redundant with the screen's
+own criteria (Spearman rho 0.215 with ``junction_identity``).
+
+Five corrections against the earlier version of this script, stated here rather
+than made quietly, because all five changed the output:
 
 0. **It was reading a table that could not contain its input.** The old version
    read ``chimera_targets/chimera_candidates.tsv`` and kept rows where

@@ -2,9 +2,18 @@ rule prostt5_crossover_scoring:
     """Score HAMP-DHp crossover points using ProstT5 3Di structural alphabet.
 
     For each sensor-swap candidate pair, ProstT5 translates the amino acid
-    sequence into Foldseek 3Di states. Positions where donor and chassis occupy
-    the same state are where the fusion perturbs the local fold least, and are
-    preferred crossover sites.
+    sequence into Foldseek 3Di states and scores a window around each parent's
+    called junction by whether the two states agree.
+
+    DIAGNOSTIC ONLY — the top-N output is not a ranking. three_di_match is
+    binary, so the window ties heavily at 1.0 and the sort breaks ties by
+    |offset|, which means the top N is "the N matching positions nearest the
+    called junction" by construction. Measured against shuffled pairs by
+    scripts/validate_prostt5_discrimination.py: AUC 0.643 [0.554, 0.726], and
+    the apparent peak at the junction is almost entirely reproduced by
+    shuffled pairs because both parents were snapped to the same conserved
+    HAMP motif. Do not pick a crossover point from this file. The full
+    reasoning and the measured nulls are in that script's docstring.
 
     The heptad phase term this rule used to describe has been removed: it could
     never fire, and the criterion itself measures at chance. See the module
